@@ -11,9 +11,9 @@ Every tile on the Lock Screen links straight back to that thread in BB, and the 
 
 ## How it works
 
-1. Install the **ThreadDeck** companion app on your iPhone (iOS 18+).
-2. Run `bb threaddeck pair` in BB to generate a one-time QR code, `threaddeck://pair` link, and 6-digit fallback code.
-3. Scan the QR code on your iPhone. The plugin pushes board state snapshots and 2-minute heartbeats over outbound HTTPS to the ThreadDeck Relay — no inbound ports, tunnels, or Apple Developer keys required.
+1. Install the **ThreadDeck** companion app on your iPhone (iOS 18+) via [TestFlight Public Beta](https://testflight.apple.com/join/McCzgcs3).
+2. Run `bb threaddeck pair` in BB to generate a 1-tap iPhone pairing link, a 6-digit code, and a QR code.
+3. Tap the link on your iPhone (no camera required), paste the 6-digit code, or scan the QR code from another screen. The plugin pushes board state snapshots and 2-minute heartbeats over outbound HTTPS to the ThreadDeck Relay — no inbound ports, tunnels, or Apple Developer keys required.
 
 Multiple BB machines can pair with the same iPhone, and one machine can broadcast to several devices. When your machine sleeps, the relay detects missed heartbeats after 6 minutes and freezes timers with an offline indicator.
 
@@ -21,4 +21,4 @@ Multiple BB machines can pair with the same iPhone, and one machine can broadcas
 
 - Choose **Titles** mode (thread titles and tap-to-open links) or **Masked** mode (generic `Thread 1` labels, no titles or host URLs leave your machine) in plugin settings.
 - Requires BB `>=0.52` and the ThreadDeck iOS app on iOS 18 or later.
-- You can point `relayUrl` to your own self-hosted relay at any time.
+- Read the [Privacy Policy](https://relay.vladisdoing.uk/privacy) and [Support guide](https://relay.vladisdoing.uk/support), or point `relayUrl` to your own self-hosted relay at any time.
