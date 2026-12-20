@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+START_TS="$(date +%s)"
+FAILED=()
+
+head_ref() {
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git rev-parse --verify HEAD >/dev/null 2>&1; then
+    local sha dirty=""
+    sha="$(git rev-parse --short HEAD)"
+    if [ -n "$(git status --porcelain)" ]; then
+      dirty="+dirty"
+    fi
+    printf '%s%s' "$sha" "$dirty"
+  else
+    printf 'no-git'
+  fi
+}
+
+run_check() {
+  local name="$1"
+  shift
+  if "$@"; then
+    echo "CHECK $name PASS"
+  else
+    echo "CHECK $name FAIL"
+    FAILED+=("$name")
+  fi
+}
+
+run_check typecheck npm run typecheck
+run_check tests npm test
+run_check build npm run build
+
+END_TS="$(date +%s)"
+ELAPSED=$((END_TS - START_TS))
+HEAD_STR="$(head_ref)"
+if [ "${#FAILED[@]}" -eq 0 ]; then
+  echo "VERIFY PASS head=${HEAD_STR} failed=- skipped=- time=${ELAPSED}s"
+  exit 0
+else
+  echo "VERIFY FAIL head=${HEAD_STR} failed=$(IFS=,; echo "${FAILED[*]}") skipped=- time=${ELAPSED}s"
+  exit 1
+fi

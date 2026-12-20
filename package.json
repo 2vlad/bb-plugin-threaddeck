@@ -1,0 +1,52 @@
+{
+  "name": "bb-plugin-threaddeck",
+  "version": "0.1.0",
+  "description": "Mirror active threads to your iPhone Lock Screen and Dynamic Island with 4-color urgency alerts and tap-to-open links.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/2vlad/bb-plugin-threaddeck.git"
+  },
+  "keywords": [
+    "bb-plugin",
+    "ios",
+    "live-activities",
+    "dynamic-island",
+    "notifications",
+    "mobile"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "ThreadDeck",
+    "description": "Mirror active threads to your iPhone Lock Screen and Dynamic Island with 4-color urgency alerts and tap-to-open links.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "skills": [
+      "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "notifications"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.5",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "build": "bb plugin build ."
+  }
+}
