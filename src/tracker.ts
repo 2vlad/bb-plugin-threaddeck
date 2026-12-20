@@ -166,7 +166,6 @@ export class ThreadDeckTracker {
   private readonly bb: BbPluginApi;
   private readonly getConfig: () => Promise<ThreadDeckConfig>;
   private readonly relay: ThreadDeckRelayClient;
-  private readonly hasCustomRelayClient: boolean;
   private readonly uxTweaksFetch?: FetchLike;
   private readonly uxTweaksBaseUrlOverride?: string | null;
   private readonly now: () => number;
@@ -191,7 +190,6 @@ export class ThreadDeckTracker {
   constructor(options: TrackerOptions) {
     this.bb = options.bb;
     this.getConfig = options.getConfig;
-    this.hasCustomRelayClient = options.relayClient !== undefined;
     this.relay = options.relayClient ?? new ThreadDeckRelayClient();
     this.uxTweaksFetch = options.uxTweaksFetch;
     this.uxTweaksBaseUrlOverride = options.uxTweaksBaseUrl;
@@ -242,10 +240,6 @@ export class ThreadDeckTracker {
   private resolveUxTweaksBaseUrl(): string | null {
     if (this.uxTweaksBaseUrlOverride !== undefined) {
       return this.uxTweaksBaseUrlOverride;
-    }
-    // Avoid hitting a live local BB server during unit tests that inject a mock relayClient.
-    if (this.hasCustomRelayClient && !this.uxTweaksFetch) {
-      return null;
     }
     try {
       return this.bb.server?.loopbackBaseUrl || null;

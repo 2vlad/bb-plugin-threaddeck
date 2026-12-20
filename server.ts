@@ -197,12 +197,18 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
     }
 
     const relayClient = new ThreadDeckRelayClient({ fetch: options.fetch });
+    const uxTweaksBaseUrl =
+      options.uxTweaksBaseUrl !== undefined
+        ? options.uxTweaksBaseUrl
+        : options.fetch && !options.uxTweaksFetch
+          ? null
+          : undefined;
     const tracker = new ThreadDeckTracker({
       bb,
       getConfig,
       relayClient,
       uxTweaksFetch: options.uxTweaksFetch,
-      uxTweaksBaseUrl: options.uxTweaksBaseUrl,
+      uxTweaksBaseUrl,
       now: options.now,
       debounceMs: options.debounceMs,
       heartbeatIntervalMs: options.heartbeatIntervalMs,

@@ -428,7 +428,7 @@ test("ThreadDeckTracker reconcile syncs ux-tweaks badges, hides read errors and 
     getConfig: async () => BASE_CONFIG,
     relayClient,
     now: () => nowMs,
-    uxTweaksBaseUrl: "http://127.0.0.1:38886",
+    // Omit uxTweaksBaseUrl to verify production wiring uses bb.server.loopbackBaseUrl even when relayClient is passed.
     uxTweaksFetch: async (input) => {
       const url = String(input);
       if (url.endsWith("/unshipped-prod")) {
