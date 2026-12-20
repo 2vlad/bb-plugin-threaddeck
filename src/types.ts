@@ -51,6 +51,7 @@ export interface PairResponse {
   pairSecret: string;
   pairCode: string;
   pairUrl: string;
+  pairWebUrl?: string;
   expiresAt: number;
 }
 

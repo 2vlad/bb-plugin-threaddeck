@@ -203,12 +203,17 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
         summary: "Pair BB with ThreadDeck iOS Live Activities and manage board sync",
         commands: {
           pair: cliCommand({
-            summary: "Show a one-time QR code, deep link, and 6-digit code to pair an iPhone",
+            summary: "Show a 1-tap iPhone link, 6-digit code, and QR code to pair ThreadDeck",
             options: {
               json: { type: "boolean", description: "Output machine-readable JSON" },
+              "no-qr": { type: "boolean", description: "Omit terminal QR code (mobile-friendly)" },
             },
             async run(input) {
               const res = await tracker.pair();
+              const config = await getConfig();
+              const pairWebUrl =
+                res.pairWebUrl ||
+                `${config.relayUrl.replace(/\/+$/, "")}/pair?secret=${encodeURIComponent(res.pairSecret)}&code=${encodeURIComponent(res.pairCode)}`;
               if (input.options.json) {
                 return {
                   exitCode: 0,
@@ -218,6 +223,7 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
                       channelId: res.channelId,
                       hostLabel: res.hostLabel,
                       reusedChannel: res.reusedChannel,
+                      pairWebUrl,
                       pairUrl: res.pairUrl,
                       pairCode: res.pairCode,
                       expiresAt: res.expiresAt,
@@ -227,23 +233,31 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
                   ),
                 };
               }
-              const qrText = await QRCode.toString(res.pairUrl, {
-                type: "terminal",
-                small: true,
-              });
-              const expMin = Math.max(
-                1,
-                Math.round((res.expiresAt - Date.now()) / 60_000),
-              );
-              const out = [
-                `Scan with ThreadDeck on iPhone (host: ${res.hostLabel}, expires in ~${expMin}m):`,
+              const expMs = res.expiresAt < 10_000_000_000 ? res.expiresAt * 1000 : res.expiresAt;
+              const expMin = Math.max(1, Math.round((expMs - Date.now()) / 60_000));
+              const formattedCode =
+                res.pairCode.length === 6
+                  ? `${res.pairCode.slice(0, 3)} ${res.pairCode.slice(3)}`
+                  : res.pairCode;
+              const lines = [
+                `Pair ThreadDeck (host: ${res.hostLabel}, expires in ~${expMin}m):`,
                 "",
-                qrText.trimEnd(),
+                `1-tap iPhone link (no camera needed):`,
+                `  ${pairWebUrl}`,
                 "",
-                `Deep link: ${res.pairUrl}`,
-                `6-digit fallback code: ${res.pairCode}`,
-              ].join("\n");
-              return { exitCode: 0, stdout: out };
+                `6-digit code (enter in ThreadDeck → Pair Machine):`,
+                `  ${formattedCode}`,
+                "",
+                `Direct app scheme: ${res.pairUrl}`,
+              ];
+              if (!input.options["no-qr"]) {
+                const qrText = await QRCode.toString(res.pairUrl, {
+                  type: "terminal",
+                  small: true,
+                });
+                lines.push("", "QR code (from another screen):", "", qrText.trimEnd());
+              }
+              return { exitCode: 0, stdout: lines.join("\n") };
             },
           }),
           status: cliCommand({
