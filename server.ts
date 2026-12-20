@@ -1,5 +1,26 @@
+import { execFile } from "node:child_process";
 import os from "node:os";
+import { promisify } from "node:util";
 import QRCode from "qrcode";
+
+const execFileAsync = promisify(execFile);
+
+async function detectBbServerUrl(): Promise<string> {
+  try {
+    const bin = process.env.BB_CLI || "bb";
+    const { stdout } = await execFileAsync(bin, ["account", "status", "--json"], {
+      timeout: 3000,
+    });
+    const parsed = JSON.parse(stdout) as { account?: { serverUrl?: unknown } };
+    const url = typeof parsed?.account?.serverUrl === "string" ? parsed.account.serverUrl.trim() : "";
+    if (url.startsWith("https://") || url.startsWith("http://")) {
+      return url.replace(/\/+$/, "");
+    }
+  } catch {
+    // non-fatal: user may not be signed into bb account
+  }
+  return "";
+}
 import {
   cliCommand,
   defineCli,
@@ -96,6 +117,11 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
         label: "Push Relay URL",
         default: DEFAULT_RELAY_URL,
       },
+      appBaseUrl: {
+        type: "string",
+        label: "BB web URL for tap-to-open links (auto-detected if empty)",
+        default: "",
+      },
       includeChildThreads: {
         type: "boolean",
         label: "Track subagent child threads separately",
@@ -118,9 +144,27 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
       },
     });
 
+    let detectedAppUrl: string | null =
+      fallbackAppUrl.startsWith("https://") || fallbackAppUrl.startsWith("http://")
+        ? fallbackAppUrl.replace(/\/+$/, "")
+        : null;
+
+    async function resolveAppBaseUrl(explicit: string): Promise<string> {
+      const trimmed = explicit.trim().replace(/\/+$/, "");
+      if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+        return trimmed;
+      }
+      if (detectedAppUrl === null) {
+        detectedAppUrl = await detectBbServerUrl();
+      }
+      return detectedAppUrl;
+    }
+
     async function getConfig(): Promise<ThreadDeckConfig> {
       const vals = await settings.get();
       const rawPrivacy = vals.privacyMode === "masked" ? "masked" : "titles";
+      const explicitAppUrl = typeof vals.appBaseUrl === "string" ? vals.appBaseUrl : "";
+      const appBaseUrl = await resolveAppBaseUrl(explicitAppUrl);
       return {
         enabled: vals.enabled !== false,
         privacyMode: rawPrivacy as PrivacyMode,
@@ -132,7 +176,7 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
           typeof vals.relayUrl === "string" && vals.relayUrl.trim()
             ? vals.relayUrl.trim()
             : DEFAULT_RELAY_URL,
-        appBaseUrl: fallbackAppUrl,
+        appBaseUrl,
         includeChildThreads: vals.includeChildThreads === true,
         includeHiddenThreads: vals.includeHiddenThreads === true,
         keepDoneSeconds:
