@@ -4,7 +4,7 @@ import {
   classifyIdleText,
   classifyPendingInteraction,
 } from "./classifier.ts";
-import { RelayError, ThreadDeckRelayClient } from "./relay-client.ts";
+import { RelayError, ThreadDeckRelayClient, type FetchLike } from "./relay-client.ts";
 import {
   DEBOUNCE_MS,
   HEARTBEAT_INTERVAL_MS,
@@ -16,7 +16,14 @@ import {
   type SyncOutcome,
   type ThreadDeckConfig,
   type TrackedThread,
+  type UxSignalSource,
 } from "./types.ts";
+import {
+  fetchUxTweaksSignals,
+  mapNeedsReplyKindToProtocol,
+  mapUnshippedKindToProtocol,
+  type UxTweaksSignals,
+} from "./ux-bridge.ts";
 
 const KV_CHANNEL_KEY = "threaddeck:channel:v1";
 const KV_THREADS_KEY = "threaddeck:threads:v1";
@@ -30,7 +37,12 @@ type ThreadLike = {
   deletedAt: number | null;
   parentThreadId: string | null;
   visibility?: string | null;
-  hasUnread?: boolean;
+  status?: string;
+  runtime?: { displayStatus?: string } | null;
+  lastReadAt?: number | null;
+  latestAttentionAt?: number;
+  updatedAt?: number;
+  activeBackgroundAgentCount?: number;
 };
 
 type ThreadSummary = ThreadLike;
@@ -39,9 +51,47 @@ export interface TrackerOptions {
   bb: BbPluginApi;
   getConfig: () => Promise<ThreadDeckConfig>;
   relayClient?: ThreadDeckRelayClient;
+  uxTweaksFetch?: FetchLike;
+  uxTweaksBaseUrl?: string | null;
   now?: () => number;
   debounceMs?: number;
   heartbeatIntervalMs?: number;
+}
+
+export function isThreadRead(thread: {
+  lastReadAt?: number | null;
+  latestAttentionAt?: number | null;
+}): boolean {
+  return (
+    typeof thread.lastReadAt === "number" &&
+    typeof thread.latestAttentionAt === "number" &&
+    thread.lastReadAt >= thread.latestAttentionAt
+  );
+}
+
+export function isStaleReadAlert(args: {
+  lastReadAt?: number | null;
+  latestAttentionAt?: number | null;
+  alertAtMs: number;
+  nowMs: number;
+  staleReadAlertSeconds: number;
+}): boolean {
+  if (args.staleReadAlertSeconds <= 0) return false;
+  if (!isThreadRead(args)) return false;
+  return args.nowMs - args.alertAtMs >= args.staleReadAlertSeconds * 1000;
+}
+
+function resolveAttentionMs(
+  thread: { latestAttentionAt?: number | null; updatedAt?: number | null },
+  fallbackMs: number,
+): number {
+  if (typeof thread.latestAttentionAt === "number" && thread.latestAttentionAt > 0) {
+    return thread.latestAttentionAt;
+  }
+  if (typeof thread.updatedAt === "number" && thread.updatedAt > 0) {
+    return thread.updatedAt;
+  }
+  return fallbackMs;
 }
 
 function buildThreadUrl(appBaseUrl: string, threadId: string): string | null {
@@ -61,13 +111,13 @@ export function buildBoardPayload(
   const visible = threads.filter((t) => {
     if (t.tone === "done") {
       if (t.readAtMs !== null) return false;
-      if (t.doneAtMs !== null && nowMs - t.doneAtMs > keepDoneMs) return false;
+      if (t.doneAtMs !== null && nowMs - t.doneAtMs >= keepDoneMs) return false;
     }
     if (
       t.tone === "alert" &&
       staleReadAlertMs > 0 &&
       t.readAtMs !== null &&
-      nowMs - t.updatedAtMs > staleReadAlertMs
+      nowMs - t.updatedAtMs >= staleReadAlertMs
     ) {
       return false;
     }
@@ -116,6 +166,9 @@ export class ThreadDeckTracker {
   private readonly bb: BbPluginApi;
   private readonly getConfig: () => Promise<ThreadDeckConfig>;
   private readonly relay: ThreadDeckRelayClient;
+  private readonly hasCustomRelayClient: boolean;
+  private readonly uxTweaksFetch?: FetchLike;
+  private readonly uxTweaksBaseUrlOverride?: string | null;
   private readonly now: () => number;
   private readonly debounceMs: number;
   private readonly heartbeatIntervalMs: number;
@@ -125,6 +178,8 @@ export class ThreadDeckTracker {
   private runningChildrenByRoot = new Map<string, Set<string>>();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPushAtMs = 0;
+  private lastSyncedBoardJson = "";
+  private lastUxBridgeAvailable = false;
   private syncInFlight: Promise<SyncOutcome> | null = null;
   private lastOutcome: SyncOutcome = {
     status: "idle",
@@ -136,7 +191,10 @@ export class ThreadDeckTracker {
   constructor(options: TrackerOptions) {
     this.bb = options.bb;
     this.getConfig = options.getConfig;
+    this.hasCustomRelayClient = options.relayClient !== undefined;
     this.relay = options.relayClient ?? new ThreadDeckRelayClient();
+    this.uxTweaksFetch = options.uxTweaksFetch;
+    this.uxTweaksBaseUrlOverride = options.uxTweaksBaseUrl;
     this.now = options.now ?? (() => Date.now());
     this.debounceMs = options.debounceMs ?? DEBOUNCE_MS;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS;
@@ -174,10 +232,37 @@ export class ThreadDeckTracker {
       paired: this.channel !== null,
       channelId: this.channel?.channelId ?? null,
       hostLabel: this.channel?.hostLabel ?? null,
+      uxBridgeAvailable: this.lastUxBridgeAvailable,
       lastPushAtMs: this.lastPushAtMs || null,
       lastOutcome: this.lastOutcome,
       threads: [...this.threads.values()],
     };
+  }
+
+  private resolveUxTweaksBaseUrl(): string | null {
+    if (this.uxTweaksBaseUrlOverride !== undefined) {
+      return this.uxTweaksBaseUrlOverride;
+    }
+    // Avoid hitting a live local BB server during unit tests that inject a mock relayClient.
+    if (this.hasCustomRelayClient && !this.uxTweaksFetch) {
+      return null;
+    }
+    try {
+      return this.bb.server?.loopbackBaseUrl || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadUxTweaksSignals(signal?: AbortSignal): Promise<UxTweaksSignals> {
+    const baseUrl = this.resolveUxTweaksBaseUrl();
+    const res = await fetchUxTweaksSignals({
+      loopbackBaseUrl: baseUrl,
+      fetch: this.uxTweaksFetch,
+      signal,
+    });
+    this.lastUxBridgeAvailable = res.available;
+    return res;
   }
 
   async pair(signal?: AbortSignal): Promise<PairResponse & { reusedChannel: boolean }> {
@@ -213,6 +298,7 @@ export class ThreadDeckTracker {
 
   async resetChannel(): Promise<void> {
     this.channel = null;
+    this.lastSyncedBoardJson = "";
     await this.bb.storage.kv.delete(KV_CHANNEL_KEY);
     this.lastOutcome = {
       status: "unpaired",
@@ -256,13 +342,45 @@ export class ThreadDeckTracker {
     thread: ThreadSummary,
     tone: TrackedThread["tone"],
     code: TrackedThread["code"],
-    detail: string | null = null,
+    extra?: {
+      detail?: string | null;
+      uxSource?: UxSignalSource;
+      sinceMsOverride?: number;
+      updatedAtMsOverride?: number;
+      doneAtMsOverride?: number | null;
+    },
   ): void {
     const nowMs = this.now();
     const prev = this.threads.get(thread.id);
     const sameBucket = prev?.tone === tone;
-    const sinceMs = sameBucket ? prev.sinceMs : nowMs;
-    const isRead = thread.hasUnread === false && tone !== "working";
+    const sinceMs =
+      extra?.sinceMsOverride !== undefined
+        ? extra.sinceMsOverride
+        : sameBucket
+          ? prev.sinceMs
+          : nowMs;
+    const updatedAtMs =
+      extra?.updatedAtMsOverride !== undefined
+        ? extra.updatedAtMsOverride
+        : sameBucket
+          ? prev.updatedAtMs
+          : nowMs;
+    const read = tone !== "working" && isThreadRead(thread);
+    const readAtMs = read
+      ? typeof thread.lastReadAt === "number"
+        ? thread.lastReadAt
+        : (prev?.readAtMs ?? nowMs)
+      : null;
+    const doneAtMs =
+      tone === "done"
+        ? (extra?.doneAtMsOverride ?? (prev?.tone === "done" ? (prev.doneAtMs ?? nowMs) : nowMs))
+        : null;
+    const uxSource =
+      extra?.uxSource !== undefined
+        ? extra.uxSource
+        : tone === "working"
+          ? null
+          : (prev?.uxSource ?? null);
 
     this.threads.set(thread.id, {
       id: thread.id,
@@ -270,10 +388,11 @@ export class ThreadDeckTracker {
       tone,
       code,
       sinceMs,
-      updatedAtMs: nowMs,
-      detail,
-      readAtMs: isRead ? (prev?.readAtMs ?? nowMs) : null,
-      doneAtMs: tone === "done" ? (prev?.doneAtMs ?? nowMs) : null,
+      updatedAtMs,
+      detail: extra?.detail !== undefined ? extra.detail : null,
+      readAtMs,
+      doneAtMs,
+      uxSource,
     });
   }
 
@@ -297,14 +416,14 @@ export class ThreadDeckTracker {
         const set = this.runningChildrenByRoot.get(root.id) ?? new Set<string>();
         set.add(thread.id);
         this.runningChildrenByRoot.set(root.id, set);
-        this.upsertThread(root, "working", "working");
+        this.upsertThread(root, "working", "working", { uxSource: null });
         await this.persistThreads();
         this.scheduleSync("child.active");
       }
       return;
     }
     if (!this.shouldTrackRoot(thread, config)) return;
-    this.upsertThread(thread, "working", "working");
+    this.upsertThread(thread, "working", "working", { uxSource: null });
     await this.persistThreads();
     this.scheduleSync("thread.active");
   }
@@ -322,7 +441,7 @@ export class ThreadDeckTracker {
     }
     if (!this.shouldTrackRoot(target, config)) return;
     const { tone, code } = classifyPendingInteraction(interaction?.payload?.kind);
-    this.upsertThread(target, tone, code);
+    this.upsertThread(target, tone, code, { uxSource: null });
     await this.persistThreads();
     this.scheduleSync("interaction.pending");
   }
@@ -341,8 +460,61 @@ export class ThreadDeckTracker {
       return;
     }
     if (!this.shouldTrackRoot(thread, config)) return;
+
+    // Keep thread in waiting if a pending interaction is still attached after turn idle.
+    try {
+      const pending = await this.bb.sdk.threads.interactions.list({ threadId: thread.id });
+      if (pending.length > 0) {
+        const { tone, code } = classifyPendingInteraction(pending[0]?.payload?.kind);
+        this.upsertThread(thread, tone, code, { uxSource: null });
+        await this.persistThreads();
+        this.scheduleSync("thread.idle.interaction");
+        return;
+      }
+    } catch {
+      // ignore transient SDK error
+    }
+
+    // Keep root working while child subagents or background agents are still active.
+    if (
+      (this.runningChildrenByRoot.get(thread.id)?.size ?? 0) > 0 ||
+      (thread.activeBackgroundAgentCount ?? 0) > 0
+    ) {
+      this.upsertThread(thread, "working", "working", { uxSource: null });
+      await this.persistThreads();
+      this.scheduleSync("thread.idle.bg");
+      return;
+    }
+
+    let latestThread: ThreadSummary = thread;
+    try {
+      latestThread = await this.bb.sdk.threads.get({ threadId: thread.id });
+    } catch {
+      // fall back to event payload
+    }
+    if (latestThread.status === "active" || latestThread.status === "starting") {
+      return;
+    }
+    if (isThreadRead(latestThread)) {
+      const existing = this.threads.get(thread.id);
+      if (!existing?.uxSource) {
+        this.threads.delete(thread.id);
+        await this.persistThreads();
+        this.scheduleSync("thread.idle.read");
+      }
+      return;
+    }
+
+    const nowMs = this.now();
+    const attnMs = resolveAttentionMs(latestThread, nowMs);
     const outcome = classifyIdleText(lastAssistantText);
-    this.upsertThread(thread, outcome.tone, outcome.code, outcome.detail);
+    this.upsertThread(latestThread, outcome.tone, outcome.code, {
+      detail: outcome.detail,
+      uxSource: null,
+      sinceMsOverride: attnMs,
+      updatedAtMsOverride: attnMs,
+      doneAtMsOverride: outcome.tone === "done" ? attnMs : null,
+    });
     await this.persistThreads();
     this.scheduleSync("thread.idle");
   }
@@ -356,8 +528,14 @@ export class ThreadDeckTracker {
       target = root;
     }
     if (!this.shouldTrackRoot(target, config)) return;
+    const nowMs = this.now();
     const detail = error ? String(error).slice(0, 80) : "run failed";
-    this.upsertThread(target, "alert", "run_failed", detail);
+    this.upsertThread(target, "alert", "run_failed", {
+      detail,
+      uxSource: null,
+      sinceMsOverride: nowMs,
+      updatedAtMsOverride: nowMs,
+    });
     await this.persistThreads();
     this.scheduleSync("thread.failed");
   }
@@ -372,28 +550,91 @@ export class ThreadDeckTracker {
   async onThreadRead(thread: ThreadSummary): Promise<void> {
     const rec = this.threads.get(thread.id);
     if (!rec) return;
-    const nowMs = this.now();
-    if (rec.tone === "done") {
-      this.threads.delete(thread.id);
-      await this.persistThreads();
-      this.scheduleSync("thread.read.done");
+    // Sidebar badges managed by `ux-tweaks` stay until replied/dismissed or stale-read expiry.
+    if (rec.uxSource) {
+      void this.reconcile();
       return;
     }
-    if (rec.readAtMs === null) {
-      rec.readAtMs = nowMs;
+    if (rec.tone === "done" || rec.tone === "waiting") {
+      this.threads.delete(thread.id);
       await this.persistThreads();
+      this.scheduleSync("thread.read");
+      return;
+    }
+    if (rec.tone === "alert") {
+      const nowMs = this.now();
+      if (this.lastUxBridgeAvailable) {
+        this.threads.delete(thread.id);
+        await this.persistThreads();
+        this.scheduleSync("thread.read.alert");
+        return;
+      }
+      const config = await this.getConfig();
+      const readAtMs = typeof thread.lastReadAt === "number" ? thread.lastReadAt : nowMs;
+      const attnMs = resolveAttentionMs(thread, rec.updatedAtMs);
+      if (
+        isStaleReadAlert({
+          lastReadAt: readAtMs,
+          latestAttentionAt: thread.latestAttentionAt ?? attnMs,
+          alertAtMs: attnMs,
+          nowMs,
+          staleReadAlertSeconds: config.staleReadAlertSeconds,
+        })
+      ) {
+        this.threads.delete(thread.id);
+        await this.persistThreads();
+        this.scheduleSync("thread.read.stale-alert");
+        return;
+      }
+      if (rec.readAtMs === null) {
+        rec.readAtMs = readAtMs;
+        await this.persistThreads();
+      }
     }
   }
 
-  async reconcile(signal?: AbortSignal): Promise<SyncOutcome> {
+  async onThreadEvents(thread: ThreadSummary): Promise<void> {
+    const rec = this.threads.get(thread.id);
+    if (!rec) return;
+    const nextTitle = cleanThreadTitle(thread.title, thread.id);
+    if (nextTitle !== rec.title) {
+      rec.title = nextTitle;
+      await this.persistThreads();
+      this.scheduleSync("thread.title");
+    }
+  }
+
+  async reconcile(
+    arg?: AbortSignal | { signal?: AbortSignal; forceSync?: boolean; reason?: string },
+  ): Promise<SyncOutcome> {
+    const signal =
+      arg && typeof (arg as AbortSignal).aborted === "boolean"
+        ? (arg as AbortSignal)
+        : (arg as { signal?: AbortSignal } | undefined)?.signal;
+    const forceSync =
+      arg && typeof (arg as AbortSignal).aborted !== "boolean"
+        ? Boolean((arg as { forceSync?: boolean }).forceSync)
+        : false;
+    const reason =
+      arg && typeof (arg as AbortSignal).aborted !== "boolean"
+        ? ((arg as { reason?: string }).reason ?? "reconcile")
+        : "reconcile";
+
     const config = await this.getConfig();
     const nowMs = this.now();
+    const keepDoneMs = Math.max(0, config.keepDoneSeconds) * 1000;
     const activeIds = new Set<string>();
     const waitingIds = new Set<string>();
+    const uxManagedIds = new Set<string>();
+    const pendingInteractionIds = new Set<string>();
     const freshChildren = new Map<string, Set<string>>();
 
     try {
-      const running = await this.bb.sdk.threads.listRunning({ signal });
+      const [running, uxSignals] = await Promise.all([
+        this.bb.sdk.threads.listRunning({ signal }),
+        this.loadUxTweaksSignals(signal),
+      ]);
+
       for (const item of running) {
         if (signal?.aborted) break;
         try {
@@ -427,10 +668,11 @@ export class ThreadDeckTracker {
           activeIds.add(target.id);
           if (pendingKind) {
             waitingIds.add(target.id);
+            pendingInteractionIds.add(target.id);
             const { tone, code } = classifyPendingInteraction(pendingKind);
-            this.upsertThread(target, tone, code);
+            this.upsertThread(target, tone, code, { uxSource: null });
           } else if (!waitingIds.has(target.id)) {
-            this.upsertThread(target, "working", "working");
+            this.upsertThread(target, "working", "working", { uxSource: null });
           }
         } catch {
           // ignore skipped thread
@@ -439,78 +681,305 @@ export class ThreadDeckTracker {
 
       this.runningChildrenByRoot = freshChildren;
 
-      // Paginate active root threads for pending interactions, background commands, and error state.
-      const seenLiveIds = new Set<string>();
-      for (let page = 0; page < MAX_THREAD_LIST_PAGES; page++) {
-        if (signal?.aborted) break;
-        const listed = await this.bb.sdk.threads.list({
-          archived: false,
-          hasParent: config.includeChildThreads ? undefined : false,
-          includeHidden: config.includeHiddenThreads,
-          limit: THREAD_LIST_PAGE_SIZE,
-          offset: page * THREAD_LIST_PAGE_SIZE,
-          signal,
-        });
-        for (const item of listed) {
-          if (item.archivedAt !== null || item.deletedAt !== null) continue;
-          seenLiveIds.add(item.id);
-          const act = item.activity;
-          const hasBg =
-            (act?.activeBackgroundAgentCount ?? 0) > 0 ||
-            (act?.activeBackgroundCommandCount ?? 0) > 0 ||
-            (act?.activeWorkflowCount ?? 0) > 0;
-          const hasPending = Boolean(
-            (item as { hasPendingInteraction?: boolean }).hasPendingInteraction,
-          );
-          const isError =
-            item.status === "error" || item.runtime?.displayStatus === "error";
+      // Paginate active root threads for pending interactions, background commands, unread errors, and recent unread done.
+      try {
+        for (let page = 0; page < MAX_THREAD_LIST_PAGES; page++) {
+          if (signal?.aborted) break;
+          const listed = await this.bb.sdk.threads.list({
+            archived: false,
+            hasParent: config.includeChildThreads ? undefined : false,
+            includeHidden: config.includeHiddenThreads,
+            limit: THREAD_LIST_PAGE_SIZE,
+            offset: page * THREAD_LIST_PAGE_SIZE,
+            signal,
+          });
+          for (const item of listed) {
+            if (signal?.aborted) break;
+            if (item.archivedAt !== null || item.deletedAt !== null) continue;
+            const act = item.activity;
+            const hasBg =
+              (act?.activeBackgroundAgentCount ?? 0) > 0 ||
+              (act?.activeBackgroundCommandCount ?? 0) > 0 ||
+              (act?.activeWorkflowCount ?? 0) > 0;
+            const hasPending = Boolean(
+              (item as { hasPendingInteraction?: boolean }).hasPendingInteraction,
+            );
+            const isError =
+              item.status === "error" || item.runtime?.displayStatus === "error";
 
-          if (hasPending) {
-            activeIds.add(item.id);
-            waitingIds.add(item.id);
-            this.upsertThread(item, "waiting", "approval");
-          } else if (hasBg && !activeIds.has(item.id)) {
-            activeIds.add(item.id);
-            this.upsertThread(item, "working", "working");
-          } else if (isError && !activeIds.has(item.id)) {
-            const existing = this.threads.get(item.id);
-            if (!existing || existing.tone !== "alert") {
-              this.upsertThread(item, "alert", "run_failed", "error");
+            if (hasPending) {
+              try {
+                const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
+                if (this.shouldTrackRoot(full, config)) {
+                  let pendingKind = "interaction";
+                  try {
+                    const ints = await this.bb.sdk.threads.interactions.list({
+                      threadId: full.id,
+                      signal,
+                    });
+                    if (ints.length > 0) {
+                      pendingKind = ints[0]?.payload?.kind ?? "interaction";
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  pendingInteractionIds.add(full.id);
+                  activeIds.add(full.id);
+                  waitingIds.add(full.id);
+                  const { tone, code } = classifyPendingInteraction(pendingKind);
+                  this.upsertThread(full, tone, code, { uxSource: null });
+                }
+              } catch {
+                // ignore
+              }
+            } else if (hasBg && !activeIds.has(item.id)) {
+              try {
+                const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
+                if (this.shouldTrackRoot(full, config)) {
+                  activeIds.add(full.id);
+                  this.upsertThread(full, "working", "working", { uxSource: null });
+                }
+              } catch {
+                // ignore
+              }
+            } else if (isError && !activeIds.has(item.id) && !this.threads.has(item.id)) {
+              try {
+                const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
+                if (this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
+                  const attnMs = resolveAttentionMs(full, nowMs);
+                  this.upsertThread(full, "alert", "run_failed", {
+                    detail: "run failed",
+                    uxSource: null,
+                    sinceMsOverride: attnMs,
+                    updatedAtMsOverride: attnMs,
+                  });
+                }
+              } catch {
+                // ignore
+              }
+            } else if (
+              keepDoneMs > 0 &&
+              item.status === "idle" &&
+              !activeIds.has(item.id) &&
+              !uxSignals.unshippedProd.has(item.id) &&
+              !uxSignals.needsReply.has(item.id) &&
+              !isThreadRead(item)
+            ) {
+              const attnMs = resolveAttentionMs(item, nowMs);
+              if (nowMs - attnMs < keepDoneMs) {
+                const existing = this.threads.get(item.id);
+                if (!existing || existing.tone === "done") {
+                  try {
+                    const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
+                    if (this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
+                      const fullAttn = resolveAttentionMs(full, nowMs);
+                      if (nowMs - fullAttn < keepDoneMs) {
+                        this.upsertThread(full, "done", "done", {
+                          detail: null,
+                          uxSource: null,
+                          sinceMsOverride: fullAttn,
+                          updatedAtMsOverride: fullAttn,
+                          doneAtMsOverride: fullAttn,
+                        });
+                      }
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
             }
           }
+          if (listed.length < THREAD_LIST_PAGE_SIZE) break;
         }
-        if (listed.length < THREAD_LIST_PAGE_SIZE) break;
+      } catch {
+        // threads.list may be omitted in minimal unit-test mocks
       }
 
-      // Drop stale working threads that are no longer running and archived/deleted entries.
-      const keepDoneMs = Math.max(0, config.keepDoneSeconds) * 1000;
-      const staleReadAlertMs = Math.max(0, config.staleReadAlertSeconds) * 1000;
-      for (const [id, rec] of this.threads) {
-        if (!seenLiveIds.has(id) && !activeIds.has(id)) {
-          this.threads.delete(id);
-          continue;
+      // Optional sidebar bridge (`ux-tweaks`): active/running > red unshipped-prod > orange needs-reply.
+      if (uxSignals.available) {
+        for (const [threadId, item] of uxSignals.unshippedProd) {
+          if (signal?.aborted) break;
+          if (activeIds.has(threadId)) continue;
+          try {
+            const full = await this.bb.sdk.threads.get({ threadId, signal });
+            if (!this.shouldTrackRoot(full, config)) {
+              this.threads.delete(threadId);
+              continue;
+            }
+            const attnMs = resolveAttentionMs(full, nowMs);
+            if (
+              isStaleReadAlert({
+                lastReadAt: full.lastReadAt,
+                latestAttentionAt: full.latestAttentionAt,
+                alertAtMs: attnMs,
+                nowMs,
+                staleReadAlertSeconds: config.staleReadAlertSeconds,
+              })
+            ) {
+              this.threads.delete(threadId);
+              continue;
+            }
+            uxManagedIds.add(threadId);
+            const mapped = mapUnshippedKindToProtocol(item.kind);
+            const detail = item.reason?.trim().slice(0, 80) || mapped.fallbackDetail;
+            this.upsertThread(full, mapped.tone, mapped.code, {
+              detail,
+              uxSource: "unshipped-prod",
+              sinceMsOverride: attnMs,
+              updatedAtMsOverride: attnMs,
+            });
+          } catch {
+            // ignore deleted/missing thread
+          }
         }
-        if (rec.tone === "working" && !activeIds.has(id)) {
-          this.threads.set(id, {
-            ...rec,
-            tone: "done",
-            code: "done",
-            doneAtMs: nowMs,
-            updatedAtMs: nowMs,
-          });
-          continue;
+
+        for (const [threadId, item] of uxSignals.needsReply) {
+          if (signal?.aborted) break;
+          if (activeIds.has(threadId) || uxManagedIds.has(threadId)) continue;
+          try {
+            const full = await this.bb.sdk.threads.get({ threadId, signal });
+            if (!this.shouldTrackRoot(full, config)) {
+              this.threads.delete(threadId);
+              continue;
+            }
+            uxManagedIds.add(threadId);
+            const attnMs = resolveAttentionMs(full, nowMs);
+            const mapped = mapNeedsReplyKindToProtocol(item.kind);
+            const detail = item.reason?.trim().slice(0, 80) || null;
+            this.upsertThread(full, mapped.tone, mapped.code, {
+              detail,
+              uxSource: "needs-reply",
+              sinceMsOverride: attnMs,
+              updatedAtMsOverride: attnMs,
+            });
+          } catch {
+            // ignore deleted/missing thread
+          }
         }
-        if (rec.tone === "done" && rec.doneAtMs !== null && nowMs - rec.doneAtMs > keepDoneMs) {
-          this.threads.delete(id);
-          continue;
-        }
-        if (
-          rec.tone === "alert" &&
-          staleReadAlertMs > 0 &&
-          rec.readAtMs !== null &&
-          nowMs - rec.updatedAtMs > staleReadAlertMs
-        ) {
-          this.threads.delete(id);
+      }
+
+      // Re-verify all non-active and non-uxManaged tracked threads against fresh BB SDK state.
+      for (const [id, rec] of [...this.threads.entries()]) {
+        if (activeIds.has(id) || uxManagedIds.has(id)) continue;
+        try {
+          const fresh = await this.bb.sdk.threads.get({ threadId: id, signal });
+          if (
+            fresh.archivedAt !== null ||
+            fresh.deletedAt !== null ||
+            !this.shouldTrackRoot(fresh, config)
+          ) {
+            this.threads.delete(id);
+            continue;
+          }
+
+          if (!pendingInteractionIds.has(id)) {
+            try {
+              const pending = await this.bb.sdk.threads.interactions.list({
+                threadId: id,
+                signal,
+              });
+              if (pending.length > 0) {
+                const { tone, code } = classifyPendingInteraction(pending[0]?.payload?.kind);
+                this.upsertThread(fresh, tone, code, { uxSource: null });
+                continue;
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          const readInBb = isThreadRead(fresh);
+          const attnMs = resolveAttentionMs(fresh, rec.updatedAtMs);
+
+          if (rec.uxSource && uxSignals.available) {
+            // Badge was cleared in `ux-tweaks` (answered, dismissed, shipped, or CI green).
+            if (readInBb || keepDoneMs <= 0 || nowMs - attnMs >= keepDoneMs) {
+              this.threads.delete(id);
+            } else {
+              this.upsertThread(fresh, "done", "done", {
+                detail: null,
+                uxSource: null,
+                sinceMsOverride: attnMs,
+                updatedAtMsOverride: attnMs,
+                doneAtMsOverride: attnMs,
+              });
+            }
+            continue;
+          }
+
+          if (rec.tone === "working") {
+            const isErr =
+              fresh.status === "error" || fresh.runtime?.displayStatus === "error";
+            if (isErr) {
+              if (readInBb) {
+                this.threads.delete(id);
+              } else {
+                this.upsertThread(fresh, "alert", "run_failed", {
+                  detail: rec.detail ?? "run failed",
+                  uxSource: null,
+                  sinceMsOverride: attnMs,
+                  updatedAtMsOverride: attnMs,
+                });
+              }
+            } else if (readInBb || keepDoneMs <= 0) {
+              this.threads.delete(id);
+            } else {
+              this.upsertThread(fresh, "done", "done", {
+                detail: null,
+                uxSource: null,
+                sinceMsOverride: attnMs,
+                updatedAtMsOverride: attnMs,
+                doneAtMsOverride: attnMs,
+              });
+            }
+            continue;
+          }
+
+          if (rec.tone === "alert") {
+            if (
+              isStaleReadAlert({
+                lastReadAt: fresh.lastReadAt,
+                latestAttentionAt: fresh.latestAttentionAt,
+                alertAtMs: attnMs,
+                nowMs,
+                staleReadAlertSeconds: config.staleReadAlertSeconds,
+              })
+            ) {
+              this.threads.delete(id);
+              continue;
+            }
+            if (readInBb && uxSignals.available) {
+              // With `ux-tweaks` active, persistent red alerts are owned by `unshipped-prod`.
+              this.threads.delete(id);
+              continue;
+            }
+            rec.readAtMs = readInBb ? (fresh.lastReadAt ?? nowMs) : null;
+            rec.updatedAtMs = attnMs;
+            rec.title = cleanThreadTitle(fresh.title, fresh.id);
+            continue;
+          }
+
+          if (rec.tone === "waiting" || rec.tone === "done") {
+            if (readInBb) {
+              this.threads.delete(id);
+              continue;
+            }
+            if (
+              rec.tone === "done" &&
+              rec.doneAtMs !== null &&
+              nowMs - rec.doneAtMs >= keepDoneMs
+            ) {
+              this.threads.delete(id);
+              continue;
+            }
+            rec.title = cleanThreadTitle(fresh.title, fresh.id);
+          }
+        } catch (err) {
+          const msg = String(err).toLowerCase();
+          if (msg.includes("404") || msg.includes("not found") || msg.includes("deleted")) {
+            this.threads.delete(id);
+          }
         }
       }
 
@@ -519,10 +988,15 @@ export class ThreadDeckTracker {
       this.bb.log.warn(`ThreadDeck reconcile warning: ${String(err)}`);
     }
 
-    // Always push on heartbeat cadence (every ~2m) so Relay knows the host is alive.
+    const currentBoardJson = JSON.stringify(
+      buildBoardPayload([...this.threads.values()], config, nowMs),
+    );
+    const boardChanged =
+      this.lastSyncedBoardJson !== "" && currentBoardJson !== this.lastSyncedBoardJson;
     const heartbeatDue = nowMs - this.lastPushAtMs >= this.heartbeatIntervalMs;
-    if (heartbeatDue || this.lastPushAtMs === 0) {
-      return this.syncNow("heartbeat", signal);
+
+    if (forceSync || boardChanged || heartbeatDue || this.lastPushAtMs === 0) {
+      return this.syncNow(forceSync ? reason : boardChanged ? "reconcile" : "heartbeat", signal);
     }
     return this.lastOutcome;
   }
@@ -560,9 +1034,11 @@ export class ThreadDeckTracker {
     }
 
     const payload = buildBoardPayload([...this.threads.values()], config, nowMs);
+    const payloadJson = JSON.stringify(payload);
     try {
       await this.relay.putBoard(config.relayUrl, this.channel.channelToken, payload, signal);
       this.lastPushAtMs = nowMs;
+      this.lastSyncedBoardJson = payloadJson;
       this.lastOutcome = {
         status: "ok",
         detail: `synced (${reason})`,

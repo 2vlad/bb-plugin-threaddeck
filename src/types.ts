@@ -14,6 +14,8 @@ export type StatusCode =
 
 export type PrivacyMode = "titles" | "masked";
 
+export type UxSignalSource = "unshipped-prod" | "needs-reply" | null;
+
 /**
  * Contract A (Plugin -> Relay `PUT /v1/board`).
  * Relay handles M:N merging, sorting, 4-tile projection, dedup, and APNs delivery.
@@ -65,6 +67,7 @@ export interface TrackedThread {
   detail: string | null;
   readAtMs: number | null;
   doneAtMs: number | null;
+  uxSource?: UxSignalSource;
 }
 
 export interface ThreadDeckConfig {

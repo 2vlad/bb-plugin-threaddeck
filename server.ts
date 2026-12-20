@@ -38,6 +38,8 @@ import {
 
 export interface ThreadDeckPluginOptions {
   fetch?: FetchLike;
+  uxTweaksFetch?: FetchLike;
+  uxTweaksBaseUrl?: string | null;
   now?: () => number;
   reconcileIntervalMs?: number;
   heartbeatIntervalMs?: number;
@@ -71,6 +73,9 @@ function formatStatusText(
     `Host label: ${config.hostLabel}`,
     `Relay URL: ${config.relayUrl}`,
     `Privacy mode: ${config.privacyMode}`,
+    `Sidebar bridge (ux-tweaks): ${
+      snap.uxBridgeAvailable ? "connected (unshipped-prod + needs-reply)" : "standalone"
+    }`,
     `Keep done: ${config.keepDoneSeconds}s · Stale read alert: ${config.staleReadAlertSeconds}s`,
     `Tracked threads: ${snap.threads.length}`,
     `Last sync: [${snap.lastOutcome.status}] ${snap.lastOutcome.detail}${
@@ -196,6 +201,8 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
       bb,
       getConfig,
       relayClient,
+      uxTweaksFetch: options.uxTweaksFetch,
+      uxTweaksBaseUrl: options.uxTweaksBaseUrl,
       now: options.now,
       debounceMs: options.debounceMs,
       heartbeatIntervalMs: options.heartbeatIntervalMs,
@@ -225,6 +232,9 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
     });
     bb.events.on("experimental_thread.read", ({ thread }) => {
       void tracker.onThreadRead(thread);
+    });
+    bb.events.on("experimental_thread.events", ({ thread }) => {
+      void tracker.onThreadEvents(thread);
     });
 
     const reconcileMs = options.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS;
@@ -322,12 +332,12 @@ export function createThreadDeckPlugin(options: ThreadDeckPluginOptions = {}) {
             },
           }),
           sync: cliCommand({
-            summary: "Push the current thread board to the relay immediately",
+            summary: "Reconcile BB state and push the current thread board to the relay immediately",
             options: {
               json: { type: "boolean", description: "Output machine-readable JSON" },
             },
             async run(input) {
-              const outcome = await tracker.syncNow("manual");
+              const outcome = await tracker.reconcile({ forceSync: true, reason: "manual" });
               if (input.options.json) {
                 return { exitCode: outcome.status === "error" ? 1 : 0, stdout: JSON.stringify(outcome, null, 2) };
               }
