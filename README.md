@@ -1,11 +1,15 @@
 # bb-plugin-threaddeck
 
-BB plugin for **ThreadDeck** — mirror active coding threads onto your iPhone Lock Screen and Dynamic Island (iOS 18+) with 4-color urgency alerts and tap-to-open links.
+BB plugin for **ThreadDeck** — show active coding agent threads (Claude Code, Codex, Gemini, and other BB providers) in an iPhone Lock Screen Live Activity and Dynamic Island (iOS 18+), with 4-color push alerts and tap-to-open links.
 
 ## Quick start
 
 1. Install the **ThreadDeck** companion iOS app (iOS 18+) via [TestFlight Public Beta](https://testflight.apple.com/join/McCzgcs3).
-2. Install this plugin in BB (from the BB Marketplace or `bb plugin install github:2vlad/bb-plugin-threaddeck`).
+2. Install this plugin in BB from the [BB Marketplace](https://getbb.app/marketplace/threaddeck):
+   ```sh
+   bb plugin install threaddeck
+   ```
+   *(Or directly from Git: `bb plugin install git:https://github.com/2vlad/bb-plugin-threaddeck.git@v0.1.1`.)*
 3. Run `bb threaddeck pair` — tap the 1-tap iPhone link (no camera needed), paste the 6-digit code, or scan the QR code from another screen.
 4. Optional: switch `privacyMode` to `masked` in plugin settings to hide thread titles and host URLs.
 
@@ -18,7 +22,8 @@ BB plugin for **ThreadDeck** — mirror active coding threads onto your iPhone L
 
 ## Links
 
-- [TestFlight Public Beta](https://testflight.apple.com/join/McCzgcs3)
+- [BB Marketplace listing](https://getbb.app/marketplace/threaddeck)
+- [TestFlight Public Beta (iOS 18+)](https://testflight.apple.com/join/McCzgcs3)
 - [Privacy Policy](https://relay.vladisdoing.uk/privacy)
 - [Support](https://relay.vladisdoing.uk/support)
 

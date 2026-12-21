@@ -1,7 +1,7 @@
 {
   "name": "bb-plugin-threaddeck",
-  "version": "0.1.0",
-  "description": "Mirror active threads to your iPhone Lock Screen and Dynamic Island with 4-color urgency alerts and tap-to-open links.",
+  "version": "0.1.1",
+  "description": "Show agent threads in an iPhone Live Activity on the Lock Screen and Dynamic Island, with push alerts when one fails or needs a reply.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -10,12 +10,16 @@
   },
   "keywords": [
     "bb-plugin",
-    "ios",
-    "iphone",
     "live-activities",
-    "dynamic-island",
-    "alerts",
-    "mobile"
+    "ios-app",
+    "notify",
+    "apns",
+    "mobile",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "monitoring",
+    "status"
   ],
   "engines": {
     "bb": ">=0.52",
@@ -23,7 +27,7 @@
   },
   "bb": {
     "name": "ThreadDeck",
-    "description": "Mirror active threads to your iPhone Lock Screen and Dynamic Island with 4-color urgency alerts and tap-to-open links.",
+    "description": "Show agent threads in an iPhone Live Activity on the Lock Screen and Dynamic Island, with push alerts when one fails or needs a reply.",
     "branding": {
       "icon": "./assets/icon.svg"
     },
