@@ -11,9 +11,10 @@
   "keywords": [
     "bb-plugin",
     "ios",
+    "iphone",
     "live-activities",
     "dynamic-island",
-    "notifications",
+    "alerts",
     "mobile"
   ],
   "engines": {
@@ -32,7 +33,12 @@
     ]
   },
   "bbMarketplace": {
-    "category": "notifications"
+    "category": "notifications",
+    "screenshots": [
+      "./screenshots/01-dashboard-live.png",
+      "./screenshots/02-lockscreen-grid.png",
+      "./screenshots/03-pair-no-qr.png"
+    ]
   },
   "dependencies": {
     "qrcode": "^1.5.4",
