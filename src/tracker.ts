@@ -124,17 +124,18 @@ export function buildBoardPayload(
     return true;
   });
 
-  // Prioritize urgent tones first before slicing to MAX_BOARD_THREADS (50).
+  // Prioritize urgent tones first (newest first within each tone) before slicing to MAX_BOARD_THREADS (50).
   const toneRank: Record<TrackedThread["tone"], number> = {
     alert: 0,
     waiting: 1,
-    working: 2,
-    done: 3,
+    done: 2,
+    working: 3,
   };
   visible.sort((a, b) => {
     const r = toneRank[a.tone] - toneRank[b.tone];
     if (r !== 0) return r;
-    return b.updatedAtMs - a.updatedAtMs;
+    if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+    return a.id.localeCompare(b.id);
   });
 
   const masked = config.privacyMode === "masked";
