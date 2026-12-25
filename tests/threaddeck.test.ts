@@ -599,3 +599,484 @@ test("ThreadDeckTracker standalone mode (without ux-tweaks) tracks unread errors
   assert.equal(snap.threads.find((t) => t.id === "thr_unread_err")?.sinceMs, fiveMinAgo);
   assert.equal(snap.threads.find((t) => t.id === "thr_unread_done")?.doneAtMs, oneMinAgo);
 });
+
+test("U16:L2 — timeout of unshipped-prod with empty needs-reply preserves active unshipped-prod alert", async () => {
+  const nowMs = 1_760_000_000_000;
+  const twoMinAgo = nowMs - 120_000;
+  const mockThread = {
+    id: "thr_ci_red",
+    title: "PR CI broken",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: null,
+    visibility: "visible",
+    status: "idle",
+    runtime: { displayStatus: "idle" },
+    lastReadAt: twoMinAgo + 10_000,
+    latestAttentionAt: twoMinAgo,
+    updatedAt: twoMinAgo,
+  };
+  let failUnshipped = false;
+  const kv = new Map<string, unknown>();
+  const mockBb = {
+    server: { loopbackBaseUrl: "http://127.0.0.1:38886" },
+    log: { warn() {}, debug() {}, info() {} },
+    storage: {
+      kv: {
+        async get<T>(key: string): Promise<T | undefined> {
+          return kv.get(key) as T | undefined;
+        },
+        async set(key: string, val: unknown): Promise<void> {
+          kv.set(key, val);
+        },
+        async delete(key: string): Promise<void> {
+          kv.delete(key);
+        },
+      },
+    },
+    sdk: {
+      threads: {
+        async listRunning() {
+          return [];
+        },
+        async list() {
+          return [mockThread];
+        },
+        async get() {
+          return mockThread;
+        },
+        interactions: {
+          async list() {
+            return [];
+          },
+        },
+      },
+    },
+  };
+
+  const tracker = new ThreadDeckTracker({
+    bb: mockBb as unknown as ConstructorParameters<typeof ThreadDeckTracker>[0]["bb"],
+    getConfig: async () => BASE_CONFIG,
+    relayClient: new ThreadDeckRelayClient({
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }),
+    now: () => nowMs,
+    uxTweaksBaseUrl: "http://127.0.0.1:38886",
+    uxTweaksFetch: async (url) => {
+      const s = String(url);
+      if (s.includes("unshipped-prod")) {
+        if (failUnshipped) throw new Error("timeout");
+        return new Response(
+          JSON.stringify({ ok: true, items: { thr_ci_red: { kind: "pr_ci_failed", reason: "tests failed" } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, items: failUnshipped ? { thr_ci_red: { kind: "question", reason: "follow-up" } } : {} }),
+        { status: 200 },
+      );
+    },
+  });
+
+  await tracker.init();
+  assert.equal(tracker.getSnapshot().threads.length, 1);
+  assert.equal(tracker.getSnapshot().threads[0]?.code, "ci_failed");
+
+  // Now unshipped-prod times out while needs-reply succeeds WITH the SAME thread (both sources had it)
+  failUnshipped = true;
+  await tracker.reconcile();
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.threads.length, 1, "active unshipped-prod alert must NOT be dropped on source timeout");
+  assert.equal(snap.threads[0]?.code, "ci_failed", "needs-reply must NOT downgrade unconfirmed unshipped-prod red badge to orange");
+});
+
+test("U16:L3 — manual sync reports error and preserves working thread when BB listRunning/list fails", async () => {
+  const nowMs = 1_760_000_000_000;
+  const mockThread = {
+    id: "thr_bg",
+    title: "Background build",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: null,
+    visibility: "visible",
+    status: "idle",
+    runtime: { displayStatus: "idle" },
+    lastReadAt: null,
+    latestAttentionAt: nowMs - 10_000,
+    updatedAt: nowMs - 10_000,
+  };
+  const kv = new Map<string, unknown>([
+    [
+      "threaddeck:channel:v1",
+      { channelId: "ch_1", channelToken: "tok_1", hostLabel: "test", createdAtMs: nowMs - 1000 },
+    ],
+    [
+      "threaddeck:threads:v1",
+      [
+        {
+          id: "thr_bg",
+          title: "Background build",
+          tone: "working",
+          code: "working",
+          sinceMs: nowMs - 10_000,
+          updatedAtMs: nowMs - 10_000,
+          detail: null,
+          readAtMs: null,
+          doneAtMs: null,
+          uxSource: null,
+        },
+      ],
+    ],
+  ]);
+
+  let failList = true;
+  const mockBb = {
+    server: { loopbackBaseUrl: null },
+    log: { warn() {}, debug() {}, info() {} },
+    storage: {
+      kv: {
+        async get<T>(key: string): Promise<T | undefined> {
+          return kv.get(key) as T | undefined;
+        },
+        async set(key: string, val: unknown): Promise<void> {
+          kv.set(key, val);
+        },
+        async delete(key: string): Promise<void> {
+          kv.delete(key);
+        },
+      },
+    },
+    sdk: {
+      threads: {
+        async listRunning() {
+          return [];
+        },
+        async list() {
+          if (failList) throw new Error("BB list RPC timeout");
+          return [mockThread];
+        },
+        async get() {
+          return mockThread;
+        },
+        interactions: {
+          async list() {
+            return [];
+          },
+        },
+      },
+    },
+  };
+
+  const tracker = new ThreadDeckTracker({
+    bb: mockBb as unknown as ConstructorParameters<typeof ThreadDeckTracker>[0]["bb"],
+    getConfig: async () => BASE_CONFIG,
+    relayClient: new ThreadDeckRelayClient({
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }),
+    now: () => nowMs,
+    uxTweaksBaseUrl: null,
+  });
+
+  await tracker.init();
+  const outcome = await tracker.reconcile({ forceSync: true, reason: "manual" });
+  assert.equal(outcome.status, "error", "manual sync must fail when BB reconcile failed");
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "working", "working thread must not be downgraded on failed list");
+});
+
+test("U16:L4 — stale reconcile cannot downgrade newly active thread and concurrent syncNow pushes latest board", async () => {
+  const nowMs = 1_760_000_000_000;
+  let threadStatus = "idle";
+  const makeThread = () => ({
+    id: "thr_race",
+    title: "Racy thread",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: null,
+    visibility: "visible",
+    status: threadStatus,
+    runtime: { displayStatus: threadStatus },
+    lastReadAt: null,
+    latestAttentionAt: nowMs - 5_000,
+    updatedAt: nowMs - 5_000,
+  });
+
+  const kv = new Map<string, unknown>([
+    [
+      "threaddeck:channel:v1",
+      { channelId: "ch_1", channelToken: "tok_1", hostLabel: "test", createdAtMs: nowMs - 1000 },
+    ],
+  ]);
+
+  let releaseListRunning!: () => void;
+  const listRunningGate = new Promise<void>((r) => {
+    releaseListRunning = r;
+  });
+  let listRunningCalls = 0;
+  let blockListRunning = false;
+
+  const pushedPayloads: Array<{ threads: Array<{ id: string; tone: string }> }> = [];
+  let releaseFirstPut!: () => void;
+  const firstPutGate = new Promise<void>((r) => {
+    releaseFirstPut = r;
+  });
+  let blockNextPut = false;
+
+  const mockBb = {
+    server: { loopbackBaseUrl: null },
+    log: { warn() {}, debug() {}, info() {} },
+    storage: {
+      kv: {
+        async get<T>(key: string): Promise<T | undefined> {
+          return kv.get(key) as T | undefined;
+        },
+        async set(key: string, val: unknown): Promise<void> {
+          kv.set(key, val);
+        },
+        async delete(key: string): Promise<void> {
+          kv.delete(key);
+        },
+      },
+    },
+    sdk: {
+      threads: {
+        async listRunning() {
+          listRunningCalls += 1;
+          if (blockListRunning) {
+            blockListRunning = false;
+            await listRunningGate;
+          }
+          return [];
+        },
+        async list() {
+          return [];
+        },
+        async get() {
+          return makeThread();
+        },
+        interactions: {
+          async list() {
+            return [];
+          },
+        },
+      },
+    },
+  };
+
+  const tracker = new ThreadDeckTracker({
+    bb: mockBb as unknown as ConstructorParameters<typeof ThreadDeckTracker>[0]["bb"],
+    getConfig: async () => BASE_CONFIG,
+    relayClient: new ThreadDeckRelayClient({
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { threads: Array<{ id: string; tone: string }> };
+        if (blockNextPut) {
+          blockNextPut = false;
+          await firstPutGate;
+        }
+        pushedPayloads.push(body);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    }),
+    now: () => nowMs,
+    uxTweaksBaseUrl: null,
+  });
+
+  await tracker.init();
+
+  // Start reconcile while listRunning is empty & paused
+  blockListRunning = true;
+  const reconcilePromise = tracker.reconcile();
+  // Mid-reconcile, thread becomes active!
+  threadStatus = "active";
+  await tracker.onThreadActive(makeThread());
+  // Release stale listRunning (which returned [])
+  releaseListRunning();
+  await reconcilePromise;
+
+  const snap = tracker.getSnapshot();
+  assert.equal(snap.threads.length, 1);
+  assert.equal(snap.threads[0]?.tone, "working", "stale reconcile must NOT downgrade newly active thread to done");
+
+  // Now test mid-flight PUT: start syncNow (PUT #1 blocks), mutate thread to failed, call syncNow again
+  blockNextPut = true;
+  const put1 = tracker.syncNow("first");
+  await new Promise((r) => setTimeout(r, 10));
+  threadStatus = "error";
+  await tracker.onThreadFailed(makeThread(), "boom");
+  const put2 = tracker.syncNow("second");
+  releaseFirstPut();
+  await Promise.all([put1, put2]);
+
+  const lastPushed = pushedPayloads[pushedPayloads.length - 1];
+  assert.equal(
+    lastPushed?.threads.find((t) => t.id === "thr_race")?.tone,
+    "alert",
+    "second syncNow must push the post-mutation board instead of reusing the stale PUT",
+  );
+});
+
+test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with stale children and uxSignals cannot overwrite mid-reconcile onThreadActive", async () => {
+  const nowMs = 1_760_000_000_000;
+  let rootStatus = "idle";
+  let rootLastReadAt: number | null = null;
+  const rootThread = () => ({
+    id: "thr_root",
+    title: "Parent thread",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: null,
+    visibility: "visible",
+    status: rootStatus,
+    runtime: { displayStatus: rootStatus },
+    lastReadAt: rootLastReadAt,
+    latestAttentionAt: nowMs - 5_000,
+    updatedAt: nowMs - 5_000,
+  });
+  const childThread = {
+    id: "thr_child",
+    title: "Child thread",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: "thr_root",
+    visibility: "visible",
+    status: "active",
+    runtime: { displayStatus: "active" },
+    lastReadAt: null,
+    latestAttentionAt: nowMs - 5_000,
+    updatedAt: nowMs - 5_000,
+  };
+
+  const kv = new Map<string, unknown>([
+    [
+      "threaddeck:channel:v1",
+      { channelId: "ch_1", channelToken: "tok_1", hostLabel: "test", createdAtMs: nowMs - 1000 },
+    ],
+  ]);
+
+  let failListRunning = false;
+  let listRunningItems: Array<{ id: string }> = [{ id: "thr_child" }];
+  let releaseUxGet = () => {};
+  let uxGetGate: Promise<void> | null = null;
+  let serveUxNeedsReply = false;
+
+  const mockBb = {
+    server: { loopbackBaseUrl: "http://127.0.0.1:38886" },
+    log: { warn() {}, debug() {}, info() {} },
+    storage: {
+      kv: {
+        async get<T>(key: string): Promise<T | undefined> {
+          return kv.get(key) as T | undefined;
+        },
+        async set(key: string, val: unknown): Promise<void> {
+          kv.set(key, val);
+        },
+        async delete(key: string): Promise<void> {
+          kv.delete(key);
+        },
+      },
+    },
+    sdk: {
+      threads: {
+        async listRunning() {
+          if (failListRunning) throw new Error("listRunning timeout");
+          return listRunningItems;
+        },
+        async list() {
+          return [rootThread()];
+        },
+        async get({ threadId }: { threadId: string }) {
+          if (threadId === "thr_child") return childThread;
+          if (uxGetGate) {
+            const g = uxGetGate;
+            uxGetGate = null;
+            await g;
+          }
+          return rootThread();
+        },
+        interactions: {
+          async list() {
+            return [];
+          },
+        },
+      },
+    },
+  };
+
+  const tracker = new ThreadDeckTracker({
+    bb: mockBb as unknown as ConstructorParameters<typeof ThreadDeckTracker>[0]["bb"],
+    getConfig: async () => BASE_CONFIG,
+    relayClient: new ThreadDeckRelayClient({
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }),
+    now: () => nowMs,
+    uxTweaksBaseUrl: "http://127.0.0.1:38886",
+    uxTweaksFetch: async (url) => {
+      const s = String(url);
+      if (s.includes("needs-reply") && serveUxNeedsReply) {
+        return new Response(
+          JSON.stringify({ ok: true, items: { thr_root: { kind: "question", reason: "waiting reply" } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, items: {} }), { status: 200 });
+    },
+  });
+
+  // 1. Seed runningChildrenByRoot with thr_child under thr_root
+  await tracker.init();
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "working");
+
+  // 1b. If listRunning fails while child is running AND ux-tweaks has a badge for root, root MUST stay working (not flip to waiting!)
+  failListRunning = true;
+  serveUxNeedsReply = true;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "working",
+    "listRunning failure must keep child-backed working root in activeIds so ux-tweaks cannot flip it to waiting",
+  );
+  serveUxNeedsReply = false;
+  failListRunning = false;
+
+  // Child fails -> root becomes alert; then listRunning fails -> root MUST stay alert (not revert to working)
+  await tracker.onThreadFailed(childThread, "child crashed");
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "alert");
+  failListRunning = true;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads[0]?.tone,
+    "alert",
+    "stale runningChildrenByRoot must not overwrite alert with working when listRunning fails",
+  );
+
+  // Child awaits approval while root is already read -> listRunning failure MUST NOT delete waiting from board
+  await tracker.onInteractionPending(childThread, { payload: { kind: "approval" } });
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "waiting");
+  rootLastReadAt = nowMs;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "waiting",
+    "listRunning failure must NOT delete child-driven waiting badge on a read root thread",
+  );
+  rootLastReadAt = null;
+
+  // 2. Now listRunning succeeds empty, ux-tweaks has needs-reply for thr_root, and user replies (onThreadActive) mid-reconcile
+  failListRunning = false;
+  listRunningItems = [];
+  serveUxNeedsReply = true;
+  uxGetGate = new Promise<void>((r) => {
+    releaseUxGet = r;
+  });
+  const recP = tracker.reconcile();
+  await new Promise((r) => setTimeout(r, 10));
+  rootStatus = "active";
+  await tracker.onThreadActive(rootThread());
+  releaseUxGet?.();
+  await recP;
+
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "working",
+    "ux-tweaks loop must not overwrite mid-reconcile onThreadActive with waiting",
+  );
+});

@@ -87,6 +87,9 @@ export interface SyncOutcome {
   detail: string;
   atMs: number | null;
   threadCount: number;
+  reconcileStatus?: "ok" | "partial" | "error";
+  reconcileDetail?: string | null;
+  pushStatus?: "ok" | "unpaired" | "disabled" | "error" | "skipped";
 }
 
 export const DEFAULT_RELAY_URL = "https://relay.vladisdoing.uk";

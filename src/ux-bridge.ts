@@ -23,6 +23,8 @@ export interface UxNeedsReplyItem {
 
 export interface UxTweaksSignals {
   available: boolean;
+  unshippedProdAvailable: boolean;
+  needsReplyAvailable: boolean;
   unshippedProd: Map<string, UxUnshippedItem>;
   needsReply: Map<string, UxNeedsReplyItem>;
 }
@@ -113,6 +115,8 @@ export async function fetchUxTweaksSignals(args: {
 }): Promise<UxTweaksSignals> {
   const empty: UxTweaksSignals = {
     available: false,
+    unshippedProdAvailable: false,
+    needsReplyAvailable: false,
     unshippedProd: new Map(),
     needsReply: new Map(),
   };
@@ -157,6 +161,8 @@ export async function fetchUxTweaksSignals(args: {
 
   return {
     available: true,
+    unshippedProdAvailable: unshippedRaw !== null,
+    needsReplyAvailable: needsReplyRaw !== null,
     unshippedProd,
     needsReply,
   };
