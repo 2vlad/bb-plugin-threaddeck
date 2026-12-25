@@ -766,6 +766,7 @@ export class ThreadDeckTracker {
                     } catch {
                       // ignore
                     }
+                    if (changedByEventSinceStart(full.id)) continue;
                     pendingInteractionIds.add(full.id);
                     activeIds.add(full.id);
                     waitingIds.add(full.id);
@@ -778,7 +779,7 @@ export class ThreadDeckTracker {
               } else if (hasBg && !activeIds.has(item.id)) {
                 try {
                   const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
-                  if (this.shouldTrackRoot(full, config)) {
+                  if (!changedByEventSinceStart(full.id) && this.shouldTrackRoot(full, config)) {
                     activeIds.add(full.id);
                     this.upsertThread(full, "working", "working", { uxSource: null });
                   }
@@ -788,7 +789,7 @@ export class ThreadDeckTracker {
               } else if (isError && !activeIds.has(item.id) && !this.threads.has(item.id)) {
                 try {
                   const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
-                  if (this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
+                  if (!changedByEventSinceStart(full.id) && this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
                     const attnMs = resolveAttentionMs(full, nowMs);
                     this.upsertThread(full, "alert", "run_failed", {
                       detail: "run failed",
@@ -814,7 +815,7 @@ export class ThreadDeckTracker {
                   if (!existing || existing.tone === "done") {
                     try {
                       const full = await this.bb.sdk.threads.get({ threadId: item.id, signal });
-                      if (this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
+                      if (!changedByEventSinceStart(full.id) && this.shouldTrackRoot(full, config) && !isThreadRead(full)) {
                         const fullAttn = resolveAttentionMs(full, nowMs);
                         if (nowMs - fullAttn < keepDoneMs) {
                           this.upsertThread(full, "done", "done", {
@@ -852,7 +853,6 @@ export class ThreadDeckTracker {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
             if (changedByEventSinceStart(threadId)) continue;
             if (full.status === "active" || full.status === "starting") {
-              activeIds.add(threadId);
               continue;
             }
             if (!this.shouldTrackRoot(full, config)) {
@@ -895,7 +895,6 @@ export class ThreadDeckTracker {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
             if (changedByEventSinceStart(threadId)) continue;
             if (full.status === "active" || full.status === "starting") {
-              activeIds.add(threadId);
               continue;
             }
             if (!this.shouldTrackRoot(full, config)) {
@@ -954,6 +953,16 @@ export class ThreadDeckTracker {
             }
           }
 
+          if (
+            !listRunningOk &&
+            (this.runningChildrenByRoot.get(id)?.size ?? 0) > 0 &&
+            (rec.tone === "waiting" || rec.tone === "alert")
+          ) {
+            // Preserve child-driven waiting/alert status on root even when root itself is idle & read during listRunning outage.
+            rec.title = cleanThreadTitle(fresh.title, fresh.id);
+            continue;
+          }
+
           const freshActive =
             fresh.status === "active" ||
             fresh.status === "starting" ||
@@ -961,11 +970,7 @@ export class ThreadDeckTracker {
             (listRunningOk && (this.runningChildrenByRoot.get(id)?.size ?? 0) > 0);
           if (freshActive) {
             if (rec.tone !== "working") {
-              if (!listRunningOk && (rec.tone === "waiting" || rec.tone === "alert")) {
-                rec.title = cleanThreadTitle(fresh.title, fresh.id);
-              } else {
-                this.upsertThread(fresh, "working", "working", { uxSource: null });
-              }
+              this.upsertThread(fresh, "working", "working", { uxSource: null });
             } else {
               rec.title = cleanThreadTitle(fresh.title, fresh.id);
             }

@@ -914,6 +914,7 @@ test("U16:L4 — stale reconcile cannot downgrade newly active thread and concur
 test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with stale children and uxSignals cannot overwrite mid-reconcile onThreadActive", async () => {
   const nowMs = 1_760_000_000_000;
   let rootStatus = "idle";
+  let rootLastReadAt: number | null = null;
   const rootThread = () => ({
     id: "thr_root",
     title: "Parent thread",
@@ -923,7 +924,7 @@ test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with 
     visibility: "visible",
     status: rootStatus,
     runtime: { displayStatus: rootStatus },
-    lastReadAt: null,
+    lastReadAt: rootLastReadAt,
     latestAttentionAt: nowMs - 5_000,
     updatedAt: nowMs - 5_000,
   });
@@ -1031,6 +1032,18 @@ test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with 
     "alert",
     "stale runningChildrenByRoot must not overwrite alert with working when listRunning fails",
   );
+
+  // Child awaits approval while root is already read -> listRunning failure MUST NOT delete waiting from board
+  await tracker.onInteractionPending(childThread, { payload: { kind: "approval" } });
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "waiting");
+  rootLastReadAt = nowMs;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "waiting",
+    "listRunning failure must NOT delete child-driven waiting badge on a read root thread",
+  );
+  rootLastReadAt = null;
 
   // 2. Now listRunning succeeds empty, ux-tweaks has needs-reply for thr_root, and user replies (onThreadActive) mid-reconcile
   failListRunning = false;
