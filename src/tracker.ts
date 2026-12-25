@@ -183,6 +183,7 @@ export class ThreadDeckTracker {
   private lastUnshippedAvailable = false;
   private lastNeedsReplyAvailable = false;
   private threadVersions = new Map<string, number>();
+  private externalEventVersions = new Map<string, number>();
   private boardVersion = 0;
   private lastSyncedVersion = -1;
   private syncInFlight: Promise<SyncOutcome> | null = null;
@@ -340,14 +341,17 @@ export class ThreadDeckTracker {
     return cur.parentThreadId === null ? cur : null;
   }
 
-  private bumpThreadVersion(threadId: string): void {
+  private bumpThreadVersion(threadId: string, external = false): void {
     this.threadVersions.set(threadId, (this.threadVersions.get(threadId) ?? 0) + 1);
+    if (external) {
+      this.externalEventVersions.set(threadId, (this.externalEventVersions.get(threadId) ?? 0) + 1);
+    }
     this.boardVersion += 1;
   }
 
-  private deleteThread(threadId: string): boolean {
+  private deleteThread(threadId: string, external = false): boolean {
     const removed = this.threads.delete(threadId);
-    if (removed) this.bumpThreadVersion(threadId);
+    if (removed) this.bumpThreadVersion(threadId, external);
     return removed;
   }
 
@@ -361,6 +365,7 @@ export class ThreadDeckTracker {
       sinceMsOverride?: number;
       updatedAtMsOverride?: number;
       doneAtMsOverride?: number | null;
+      external?: boolean;
     },
   ): void {
     const nowMs = this.now();
@@ -407,7 +412,7 @@ export class ThreadDeckTracker {
       doneAtMs,
       uxSource,
     });
-    this.bumpThreadVersion(thread.id);
+    this.bumpThreadVersion(thread.id, Boolean(extra?.external));
   }
 
   scheduleSync(reason: string): void {
@@ -430,14 +435,14 @@ export class ThreadDeckTracker {
         const set = this.runningChildrenByRoot.get(root.id) ?? new Set<string>();
         set.add(thread.id);
         this.runningChildrenByRoot.set(root.id, set);
-        this.upsertThread(root, "working", "working", { uxSource: null });
+        this.upsertThread(root, "working", "working", { uxSource: null, external: true });
         await this.persistThreads();
         this.scheduleSync("child.active");
       }
       return;
     }
     if (!this.shouldTrackRoot(thread, config)) return;
-    this.upsertThread(thread, "working", "working", { uxSource: null });
+    this.upsertThread(thread, "working", "working", { uxSource: null, external: true });
     await this.persistThreads();
     this.scheduleSync("thread.active");
   }
@@ -455,7 +460,7 @@ export class ThreadDeckTracker {
     }
     if (!this.shouldTrackRoot(target, config)) return;
     const { tone, code } = classifyPendingInteraction(interaction?.payload?.kind);
-    this.upsertThread(target, tone, code, { uxSource: null });
+    this.upsertThread(target, tone, code, { uxSource: null, external: true });
     await this.persistThreads();
     this.scheduleSync("interaction.pending");
   }
@@ -480,7 +485,7 @@ export class ThreadDeckTracker {
       const pending = await this.bb.sdk.threads.interactions.list({ threadId: thread.id });
       if (pending.length > 0) {
         const { tone, code } = classifyPendingInteraction(pending[0]?.payload?.kind);
-        this.upsertThread(thread, tone, code, { uxSource: null });
+        this.upsertThread(thread, tone, code, { uxSource: null, external: true });
         await this.persistThreads();
         this.scheduleSync("thread.idle.interaction");
         return;
@@ -494,7 +499,7 @@ export class ThreadDeckTracker {
       (this.runningChildrenByRoot.get(thread.id)?.size ?? 0) > 0 ||
       (thread.activeBackgroundAgentCount ?? 0) > 0
     ) {
-      this.upsertThread(thread, "working", "working", { uxSource: null });
+      this.upsertThread(thread, "working", "working", { uxSource: null, external: true });
       await this.persistThreads();
       this.scheduleSync("thread.idle.bg");
       return;
@@ -512,7 +517,7 @@ export class ThreadDeckTracker {
     if (isThreadRead(latestThread)) {
       const existing = this.threads.get(thread.id);
       if (!existing?.uxSource) {
-        this.deleteThread(thread.id);
+        this.deleteThread(thread.id, true);
         await this.persistThreads();
         this.scheduleSync("thread.idle.read");
       }
@@ -528,6 +533,7 @@ export class ThreadDeckTracker {
       sinceMsOverride: attnMs,
       updatedAtMsOverride: attnMs,
       doneAtMsOverride: outcome.tone === "done" ? attnMs : null,
+      external: true,
     });
     await this.persistThreads();
     this.scheduleSync("thread.idle");
@@ -549,13 +555,14 @@ export class ThreadDeckTracker {
       uxSource: null,
       sinceMsOverride: nowMs,
       updatedAtMsOverride: nowMs,
+      external: true,
     });
     await this.persistThreads();
     this.scheduleSync("thread.failed");
   }
 
   async onThreadRemoved(thread: ThreadSummary): Promise<void> {
-    if (this.deleteThread(thread.id)) {
+    if (this.deleteThread(thread.id, true)) {
       await this.persistThreads();
       this.scheduleSync("thread.removed");
     }
@@ -570,7 +577,7 @@ export class ThreadDeckTracker {
       return;
     }
     if (rec.tone === "done" || rec.tone === "waiting") {
-      this.deleteThread(thread.id);
+      this.deleteThread(thread.id, true);
       await this.persistThreads();
       this.scheduleSync("thread.read");
       return;
@@ -578,7 +585,7 @@ export class ThreadDeckTracker {
     if (rec.tone === "alert") {
       const nowMs = this.now();
       if (this.lastUnshippedAvailable) {
-        this.deleteThread(thread.id);
+        this.deleteThread(thread.id, true);
         await this.persistThreads();
         this.scheduleSync("thread.read.alert");
         return;
@@ -595,14 +602,14 @@ export class ThreadDeckTracker {
           staleReadAlertSeconds: config.staleReadAlertSeconds,
         })
       ) {
-        this.deleteThread(thread.id);
+        this.deleteThread(thread.id, true);
         await this.persistThreads();
         this.scheduleSync("thread.read.stale-alert");
         return;
       }
       if (rec.readAtMs === null) {
         rec.readAtMs = readAtMs;
-        this.bumpThreadVersion(thread.id);
+        this.bumpThreadVersion(thread.id, true);
         await this.persistThreads();
       }
     }
@@ -614,7 +621,7 @@ export class ThreadDeckTracker {
     const nextTitle = cleanThreadTitle(thread.title, thread.id);
     if (nextTitle !== rec.title) {
       rec.title = nextTitle;
-      this.bumpThreadVersion(thread.id);
+      this.bumpThreadVersion(thread.id, true);
       await this.persistThreads();
       this.scheduleSync("thread.title");
     }
@@ -645,6 +652,9 @@ export class ThreadDeckTracker {
     const pendingInteractionIds = new Set<string>();
     const freshChildren = new Map<string, Set<string>>();
     const reconcileStartVersions = new Map(this.threadVersions);
+    const reconcileStartExtVersions = new Map(this.externalEventVersions);
+    const changedByEventSinceStart = (tid: string): boolean =>
+      (this.externalEventVersions.get(tid) ?? 0) !== (reconcileStartExtVersions.get(tid) ?? 0);
     const reconcileErrors: string[] = [];
     let listRunningOk = false;
     let listOk = false;
@@ -694,6 +704,7 @@ export class ThreadDeckTracker {
             }
 
             activeIds.add(target.id);
+            if (changedByEventSinceStart(target.id)) continue;
             if (pendingKind) {
               waitingIds.add(target.id);
               pendingInteractionIds.add(target.id);
@@ -836,9 +847,14 @@ export class ThreadDeckTracker {
       if (uxSignals.unshippedProdAvailable) {
         for (const [threadId, item] of uxSignals.unshippedProd) {
           if (signal?.aborted) break;
-          if (activeIds.has(threadId)) continue;
+          if (activeIds.has(threadId) || changedByEventSinceStart(threadId)) continue;
           try {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
+            if (changedByEventSinceStart(threadId)) continue;
+            if (full.status === "active" || full.status === "starting") {
+              activeIds.add(threadId);
+              continue;
+            }
             if (!this.shouldTrackRoot(full, config)) {
               this.deleteThread(threadId);
               continue;
@@ -874,9 +890,14 @@ export class ThreadDeckTracker {
       if (uxSignals.needsReplyAvailable) {
         for (const [threadId, item] of uxSignals.needsReply) {
           if (signal?.aborted) break;
-          if (activeIds.has(threadId) || uxManagedIds.has(threadId)) continue;
+          if (activeIds.has(threadId) || uxManagedIds.has(threadId) || changedByEventSinceStart(threadId)) continue;
           try {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
+            if (changedByEventSinceStart(threadId)) continue;
+            if (full.status === "active" || full.status === "starting") {
+              activeIds.add(threadId);
+              continue;
+            }
             if (!this.shouldTrackRoot(full, config)) {
               this.deleteThread(threadId);
               continue;
@@ -937,10 +958,14 @@ export class ThreadDeckTracker {
             fresh.status === "active" ||
             fresh.status === "starting" ||
             (fresh.activeBackgroundAgentCount ?? 0) > 0 ||
-            (this.runningChildrenByRoot.get(id)?.size ?? 0) > 0;
+            (listRunningOk && (this.runningChildrenByRoot.get(id)?.size ?? 0) > 0);
           if (freshActive) {
             if (rec.tone !== "working") {
-              this.upsertThread(fresh, "working", "working", { uxSource: null });
+              if (!listRunningOk && (rec.tone === "waiting" || rec.tone === "alert")) {
+                rec.title = cleanThreadTitle(fresh.title, fresh.id);
+              } else {
+                this.upsertThread(fresh, "working", "working", { uxSource: null });
+              }
             } else {
               rec.title = cleanThreadTitle(fresh.title, fresh.id);
             }

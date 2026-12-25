@@ -910,3 +910,145 @@ test("U16:L4 — stale reconcile cannot downgrade newly active thread and concur
     "second syncNow must push the post-mutation board instead of reusing the stale PUT",
   );
 });
+
+test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with stale children and uxSignals cannot overwrite mid-reconcile onThreadActive", async () => {
+  const nowMs = 1_760_000_000_000;
+  let rootStatus = "idle";
+  const rootThread = () => ({
+    id: "thr_root",
+    title: "Parent thread",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: null,
+    visibility: "visible",
+    status: rootStatus,
+    runtime: { displayStatus: rootStatus },
+    lastReadAt: null,
+    latestAttentionAt: nowMs - 5_000,
+    updatedAt: nowMs - 5_000,
+  });
+  const childThread = {
+    id: "thr_child",
+    title: "Child thread",
+    archivedAt: null,
+    deletedAt: null,
+    parentThreadId: "thr_root",
+    visibility: "visible",
+    status: "active",
+    runtime: { displayStatus: "active" },
+    lastReadAt: null,
+    latestAttentionAt: nowMs - 5_000,
+    updatedAt: nowMs - 5_000,
+  };
+
+  const kv = new Map<string, unknown>([
+    [
+      "threaddeck:channel:v1",
+      { channelId: "ch_1", channelToken: "tok_1", hostLabel: "test", createdAtMs: nowMs - 1000 },
+    ],
+  ]);
+
+  let failListRunning = false;
+  let listRunningItems: Array<{ id: string }> = [{ id: "thr_child" }];
+  let releaseUxGet = () => {};
+  let uxGetGate: Promise<void> | null = null;
+  let serveUxNeedsReply = false;
+
+  const mockBb = {
+    server: { loopbackBaseUrl: "http://127.0.0.1:38886" },
+    log: { warn() {}, debug() {}, info() {} },
+    storage: {
+      kv: {
+        async get<T>(key: string): Promise<T | undefined> {
+          return kv.get(key) as T | undefined;
+        },
+        async set(key: string, val: unknown): Promise<void> {
+          kv.set(key, val);
+        },
+        async delete(key: string): Promise<void> {
+          kv.delete(key);
+        },
+      },
+    },
+    sdk: {
+      threads: {
+        async listRunning() {
+          if (failListRunning) throw new Error("listRunning timeout");
+          return listRunningItems;
+        },
+        async list() {
+          return [rootThread()];
+        },
+        async get({ threadId }: { threadId: string }) {
+          if (threadId === "thr_child") return childThread;
+          if (uxGetGate) {
+            const g = uxGetGate;
+            uxGetGate = null;
+            await g;
+          }
+          return rootThread();
+        },
+        interactions: {
+          async list() {
+            return [];
+          },
+        },
+      },
+    },
+  };
+
+  const tracker = new ThreadDeckTracker({
+    bb: mockBb as unknown as ConstructorParameters<typeof ThreadDeckTracker>[0]["bb"],
+    getConfig: async () => BASE_CONFIG,
+    relayClient: new ThreadDeckRelayClient({
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    }),
+    now: () => nowMs,
+    uxTweaksBaseUrl: "http://127.0.0.1:38886",
+    uxTweaksFetch: async (url) => {
+      const s = String(url);
+      if (s.includes("needs-reply") && serveUxNeedsReply) {
+        return new Response(
+          JSON.stringify({ ok: true, items: { thr_root: { kind: "question", reason: "waiting reply" } } }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, items: {} }), { status: 200 });
+    },
+  });
+
+  // 1. Seed runningChildrenByRoot with thr_child under thr_root
+  await tracker.init();
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "working");
+
+  // Child fails -> root becomes alert; then listRunning fails -> root MUST stay alert (not revert to working)
+  await tracker.onThreadFailed(childThread, "child crashed");
+  assert.equal(tracker.getSnapshot().threads[0]?.tone, "alert");
+  failListRunning = true;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads[0]?.tone,
+    "alert",
+    "stale runningChildrenByRoot must not overwrite alert with working when listRunning fails",
+  );
+
+  // 2. Now listRunning succeeds empty, ux-tweaks has needs-reply for thr_root, and user replies (onThreadActive) mid-reconcile
+  failListRunning = false;
+  listRunningItems = [];
+  serveUxNeedsReply = true;
+  uxGetGate = new Promise<void>((r) => {
+    releaseUxGet = r;
+  });
+  const recP = tracker.reconcile();
+  await new Promise((r) => setTimeout(r, 10));
+  rootStatus = "active";
+  await tracker.onThreadActive(rootThread());
+  releaseUxGet?.();
+  await recP;
+
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "working",
+    "ux-tweaks loop must not overwrite mid-reconcile onThreadActive with waiting",
+  );
+});
