@@ -719,6 +719,14 @@ export class ThreadDeckTracker {
         }
 
         this.runningChildrenByRoot = freshChildren;
+      } else {
+        // When listRunning failed, preserve existing roots with tracked running children as active so
+        // threads.list and ux-tweaks loops cannot overwrite their unconfirmed working/waiting/alert states.
+        for (const [id, set] of this.runningChildrenByRoot) {
+          if (set.size > 0 && this.threads.has(id)) {
+            activeIds.add(id);
+          }
+        }
       }
 
       // Paginate active root threads for pending interactions, background commands, unread errors, and recent unread done.
@@ -849,6 +857,7 @@ export class ThreadDeckTracker {
         for (const [threadId, item] of uxSignals.unshippedProd) {
           if (signal?.aborted) break;
           if (activeIds.has(threadId) || changedByEventSinceStart(threadId)) continue;
+          if (!listOk && this.threads.get(threadId)?.tone === "working") continue;
           try {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
             if (changedByEventSinceStart(threadId)) continue;
@@ -891,6 +900,8 @@ export class ThreadDeckTracker {
         for (const [threadId, item] of uxSignals.needsReply) {
           if (signal?.aborted) break;
           if (activeIds.has(threadId) || uxManagedIds.has(threadId) || changedByEventSinceStart(threadId)) continue;
+          if (!listOk && this.threads.get(threadId)?.tone === "working") continue;
+          if (!uxSignals.unshippedProdAvailable && this.threads.get(threadId)?.uxSource === "unshipped-prod") continue;
           try {
             const full = await this.bb.sdk.threads.get({ threadId, signal });
             if (changedByEventSinceStart(threadId)) continue;
@@ -937,19 +948,23 @@ export class ThreadDeckTracker {
           }
 
           if (!pendingInteractionIds.has(id)) {
+            let pendingCount = 0;
+            let pendingKind: string | undefined;
             try {
               const pending = await this.bb.sdk.threads.interactions.list({
                 threadId: id,
                 signal,
               });
-              if ((this.threadVersions.get(id) ?? 0) !== verBeforeAwait) continue;
-              if (pending.length > 0) {
-                const { tone, code } = classifyPendingInteraction(pending[0]?.payload?.kind);
-                this.upsertThread(fresh, tone, code, { uxSource: null });
-                continue;
-              }
+              pendingCount = pending.length;
+              pendingKind = pending[0]?.payload?.kind;
             } catch {
               // ignore
+            }
+            if ((this.threadVersions.get(id) ?? 0) !== verBeforeAwait) continue;
+            if (pendingCount > 0) {
+              const { tone, code } = classifyPendingInteraction(pendingKind);
+              this.upsertThread(fresh, tone, code, { uxSource: null });
+              continue;
             }
           }
 

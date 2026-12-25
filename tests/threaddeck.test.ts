@@ -671,7 +671,10 @@ test("U16:L2 — timeout of unshipped-prod with empty needs-reply preserves acti
           { status: 200 },
         );
       }
-      return new Response(JSON.stringify({ ok: true, items: {} }), { status: 200 });
+      return new Response(
+        JSON.stringify({ ok: true, items: failUnshipped ? { thr_ci_red: { kind: "question", reason: "follow-up" } } : {} }),
+        { status: 200 },
+      );
     },
   });
 
@@ -679,12 +682,12 @@ test("U16:L2 — timeout of unshipped-prod with empty needs-reply preserves acti
   assert.equal(tracker.getSnapshot().threads.length, 1);
   assert.equal(tracker.getSnapshot().threads[0]?.code, "ci_failed");
 
-  // Now unshipped-prod times out while needs-reply succeeds with {}
+  // Now unshipped-prod times out while needs-reply succeeds WITH the SAME thread (both sources had it)
   failUnshipped = true;
   await tracker.reconcile();
   const snap = tracker.getSnapshot();
   assert.equal(snap.threads.length, 1, "active unshipped-prod alert must NOT be dropped on source timeout");
-  assert.equal(snap.threads[0]?.code, "ci_failed");
+  assert.equal(snap.threads[0]?.code, "ci_failed", "needs-reply must NOT downgrade unconfirmed unshipped-prod red badge to orange");
 });
 
 test("U16:L3 — manual sync reports error and preserves working thread when BB listRunning/list fails", async () => {
@@ -1021,6 +1024,18 @@ test("U16:L3/L4 regression — listRunning failure preserves waiting/alert with 
   // 1. Seed runningChildrenByRoot with thr_child under thr_root
   await tracker.init();
   assert.equal(tracker.getSnapshot().threads[0]?.tone, "working");
+
+  // 1b. If listRunning fails while child is running AND ux-tweaks has a badge for root, root MUST stay working (not flip to waiting!)
+  failListRunning = true;
+  serveUxNeedsReply = true;
+  await tracker.reconcile();
+  assert.equal(
+    tracker.getSnapshot().threads.find((t) => t.id === "thr_root")?.tone,
+    "working",
+    "listRunning failure must keep child-backed working root in activeIds so ux-tweaks cannot flip it to waiting",
+  );
+  serveUxNeedsReply = false;
+  failListRunning = false;
 
   // Child fails -> root becomes alert; then listRunning fails -> root MUST stay alert (not revert to working)
   await tracker.onThreadFailed(childThread, "child crashed");
