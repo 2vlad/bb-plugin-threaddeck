@@ -6,17 +6,19 @@ export interface ClassifiedOutcome {
   detail: string | null;
 }
 
-const VERIFY_FAIL_RE = /\bVERIFY\s+(?:FAIL|PARTIAL|INFRA)\b/i;
+const VERIFY_RE = /\bVERIFY\s+(PASS|FAIL|PARTIAL|INFRA)\b/gi;
 const CI_FAIL_RE =
-  /\b(?:CI\s+(?:failed|red|broken)|tests?\s+failed|build\s+failed|typecheck\s+failed)\b|(?:тесты\s+упали|сборка\s+упала|CI\s+красн)/i;
+  /\b(?:CI\s+(?:failed|red|broken)|build\s+failed|typecheck\s+failed)\b|(?<!\b(?:0|no|zero)\s+)\btests?\s+failed\b(?!\s*[:=]\s*0\b)|тесты\s+упали|сборка\s+упала|CI\s+красн/i;
 const BLOCKED_RE =
-  /\bCAPGAP\b|\bblocked\s+(?:on|by)\b|(?:заблокирован[ао]?|нужен\s+доступ|нет\s+доступа)/i;
+  /\bCAPGAP\b|\bblocked\s+(?:on|by)\b|заблокирован[ао]?|нужен\s+доступ|нет\s+доступа/i;
 const DEPLOY_PENDING_RE =
-  /\b(?:not\s+deployed|pending\s+deploy|ready\s+to\s+deploy|unpushed\s+commits?)\b|(?:не\s+задепло(?:ил|ено|ен)|нужен\s+деплой|ожидает\s+деплоя)/i;
+  /\b(?:not\s+deployed|pending\s+deploy|deploy\s+pending|ready\s+to\s+deploy|unpushed\s+commits?)\b|не\s+задепло(?:ил|ено|ен)|нужен\s+деплой|ожидает\s+деплоя/i;
 const APPROVAL_RE =
-  /\b(?:please\s+(?:confirm|approve)|awaiting\s+(?:your\s+)?(?:approval|confirmation)|ready\s+to\s+(?:send|push|merge|delete))\b|(?:подтверди(?:те)?|одобри(?:те)?|можно\s+(?:отправлять|пушить|мержить|удалять)\?)/i;
+  /\b(?:please\s+(?:confirm|approve)|awaiting\s+(?:your\s+)?(?:approval|confirmation)|ready\s+to\s+(?:send|push|merge|delete))\b|подтверди(?:те)?|одобри(?:те)?|можно\s+(?:отправлять|пушить|мержить|удалять)\?/i;
+// `\b` is ASCII-only in JS and must not sit next to Cyrillic letters.
 const CHOICE_RE =
-  /\b(?:which\s+(?:option|approach|one)|choose\s+(?:one|between)|pick\s+(?:one|an\s+option))\b|(?:какой\s+вариант|выбери(?:те)?\s+вариант|вариант\s+1\b[\s\S]{0,120}\bвариант\s+2)/i;
+  /\b(?:which\s+(?:option|approach|one)|choose\s+(?:one|between)|pick\s+(?:one|an\s+option))\b|какой\s+вариант|выбери(?:те)?\s+вариант|вариант\s+1\b[\s\S]{0,120}вариант\s+2\b/i;
+const QUESTION_RE = /[?？][\s"'»”’)\]*_`]*$/;
 
 /**
  * Maps a BB pending interaction kind to a frozen Protocol v2 waiting status code.
@@ -47,7 +49,9 @@ export function classifyIdleText(lastAssistantText: string | null | undefined): 
   // Focus on the tail of the message where verdicts and questions live.
   const tail = raw.length > 1600 ? raw.slice(-1600) : raw;
 
-  if (VERIFY_FAIL_RE.test(tail)) {
+  // The last verdict wins ("VERIFY FAIL ... fixed ... VERIFY PASS" is a pass).
+  const lastVerdict = [...tail.matchAll(VERIFY_RE)].at(-1)?.[1]?.toUpperCase();
+  if (lastVerdict && lastVerdict !== "PASS") {
     return { tone: "alert", code: "ci_failed", detail: "verify failed" };
   }
   if (DEPLOY_PENDING_RE.test(tail)) {
@@ -56,7 +60,7 @@ export function classifyIdleText(lastAssistantText: string | null | undefined): 
   if (BLOCKED_RE.test(tail)) {
     return { tone: "alert", code: "blocked", detail: "blocked" };
   }
-  if (CI_FAIL_RE.test(tail) && !/\bVERIFY\s+PASS\b/i.test(tail)) {
+  if (!lastVerdict && CI_FAIL_RE.test(tail)) {
     return { tone: "alert", code: "ci_failed", detail: "check failed" };
   }
 
@@ -70,7 +74,7 @@ export function classifyIdleText(lastAssistantText: string | null | undefined): 
   if (APPROVAL_RE.test(lastParagraphs)) {
     return { tone: "waiting", code: "approval", detail: null };
   }
-  if (/\?\s*$/.test(lastParagraphs)) {
+  if (QUESTION_RE.test(lastParagraphs)) {
     return { tone: "waiting", code: "question", detail: null };
   }
 

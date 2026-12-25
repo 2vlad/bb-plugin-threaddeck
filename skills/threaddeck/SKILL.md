@@ -5,6 +5,8 @@ description: Pair BB with the ThreadDeck iOS Live Activities app, inspect active
 
 # ThreadDeck (iOS Live Activities)
 
+Companion iOS app (iOS 18+, Free): https://apps.apple.com/app/id6849858433
+
 Use the `bb threaddeck` CLI commands to manage iPhone Live Activities pairing and sync:
 
 - Pair a new iPhone (or add a second device): `bb threaddeck pair` (pass `--no-qr` on mobile)

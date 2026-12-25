@@ -4,12 +4,12 @@ BB plugin for **ThreadDeck** — show active coding agent threads (Claude Code, 
 
 ## Quick start
 
-1. Install the **ThreadDeck** companion iOS app (iOS 18+) via [TestFlight Public Beta](https://testflight.apple.com/join/McCzgcs3).
+1. Install the **ThreadDeck** companion iOS app (iOS 18+, Free) from the [App Store](https://apps.apple.com/app/id6849858433).
 2. Install this plugin in BB from the [BB Marketplace](https://getbb.app/marketplace/threaddeck):
    ```sh
    bb plugin install threaddeck
    ```
-   *(Or directly from Git: `bb plugin install git:https://github.com/2vlad/bb-plugin-threaddeck.git@v0.1.1`.)*
+   *(Or directly from Git: `bb plugin install git:https://github.com/2vlad/bb-plugin-threaddeck.git@v0.1.2`.)*
 3. Run `bb threaddeck pair` — tap the 1-tap iPhone link (no camera needed), paste the 6-digit code, or scan the QR code from another screen.
 4. Optional: switch `privacyMode` to `masked` in plugin settings to hide thread titles and host URLs.
 
@@ -23,7 +23,8 @@ BB plugin for **ThreadDeck** — show active coding agent threads (Claude Code, 
 ## Links
 
 - [BB Marketplace listing](https://getbb.app/marketplace/threaddeck)
-- [TestFlight Public Beta (iOS 18+)](https://testflight.apple.com/join/McCzgcs3)
+- [ThreadDeck on the App Store (iOS 18+, Free)](https://apps.apple.com/app/id6849858433)
+- [Claude Code standalone plugin (`threaddeck-claude`)](https://github.com/2vlad/threaddeck-claude)
 - [Privacy Policy](https://relay.vladisdoing.uk/privacy)
 - [Support](https://relay.vladisdoing.uk/support)
 

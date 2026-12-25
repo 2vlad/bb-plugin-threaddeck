@@ -1,6 +1,6 @@
 ## What you get
 
-ThreadDeck mirrors your active coding threads onto an iPhone Lock Screen Live Activity and Dynamic Island using a 4-color urgency grid:
+ThreadDeck mirrors your active coding threads onto an iPhone Lock Screen Live Activity and Dynamic Island as a 4-color urgency grid or compact list:
 
 - **Alert (coral)** for failed runs, CI/verify failures, blockers, or pending deploys.
 - **Waiting (amber)** when an agent asks a question, requests a choice, or pauses for approval.
@@ -11,7 +11,7 @@ Every tile on the Lock Screen links straight back to that thread in BB, and the 
 
 ## How it works
 
-1. Install the **ThreadDeck** companion app on your iPhone (iOS 18+) via [TestFlight Public Beta](https://testflight.apple.com/join/McCzgcs3).
+1. Install the free **ThreadDeck** companion app on your iPhone (iOS 18+) from the [App Store](https://apps.apple.com/app/id6849858433).
 2. Install this plugin (`bb plugin install threaddeck`) and run `bb threaddeck pair` in BB to generate a 1-tap iPhone pairing link, a 6-digit code, and a QR code.
 3. Tap the link on your iPhone (no camera required), paste the 6-digit code, or scan the QR code from another screen. The plugin pushes board state snapshots and 2-minute heartbeats over outbound HTTPS to the ThreadDeck Push Relay — no inbound ports, tunnels, or Apple Developer keys required.
 

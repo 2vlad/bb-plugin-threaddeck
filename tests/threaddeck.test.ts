@@ -65,6 +65,22 @@ test("classifier detects alert, waiting, and done outcomes from idle text", () =
     classifyIdleText("Updated helper:\n```ts\nconst x = a ? b : c;\n```\nDone."),
     { tone: "done", code: "done", detail: null },
   );
+  // Regression fixes ported from threaddeck-claude:
+  // 1) "0 tests failed" must NOT trigger ci_failed alert
+  assert.deepEqual(
+    classifyIdleText("Summary: 42 passed, 0 tests failed."),
+    { tone: "done", code: "done", detail: null },
+  );
+  // 2) Last VERIFY verdict wins ("VERIFY FAIL ... fixed ... VERIFY PASS" -> done)
+  assert.deepEqual(
+    classifyIdleText("First run gave VERIFY FAIL, fixed bug, rerun: VERIFY PASS head=abc"),
+    { tone: "done", code: "done", detail: null },
+  );
+  // 3) Russian "вариант 1 ... вариант 2" choice without ASCII \b bug
+  assert.deepEqual(
+    classifyIdleText("Есть два пути: вариант 1 (быстро) или вариант 2 (чище)."),
+    { tone: "waiting", code: "choice", detail: null },
+  );
 });
 
 test("classifyPendingInteraction maps interaction kinds cleanly", () => {

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-threaddeck",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Show agent threads in an iPhone Live Activity on the Lock Screen and Dynamic Island, with push alerts when one fails or needs a reply.",
   "type": "module",
   "license": "MIT",
